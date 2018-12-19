@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
+# encoding=utf-8
 
 """ The work time protocol app tracks working hours in an interaction model similar to git. """
+
+import sys
+assert sys.version_info >= (3, 6)
 
 import argparse
 import csv
@@ -11,18 +15,29 @@ import re
 import time
 
 
-VERSION = 0.1
+# Versions
+VERSION = 0.2
 PROTOCOL_VERSION = 1
 
+# Paths
 PROTOCOL_DIRECTORY = os.path.expanduser("~/.work")
 PROTOCOL_FILE_PATH = os.path.join(PROTOCOL_DIRECTORY, "protocol.wprot")
 INFO_FILE_PATH = os.path.join(PROTOCOL_DIRECTORY, "info.winf")
 RUN_FILE_PATH = os.path.join(PROTOCOL_DIRECTORY, "running.wrun")
 
-START = "start"
-STOP = "stop"
+# Formats
 TIME_FORMAT = "%Y-%m-%d %H:%M"
 TIME_FORMAT_READABLE = "%H:%M (on %d.%m.%Y)"
+
+# Patterns
+INFO_FILE_PATTERN = r"work-time-protocol/protocol-v(\d{1,2})/last-edit:(\d{4}-\d{2}-\d{2}\s\d{2}:\d{2})/hash:([^\n]+)\n"
+TIME_PATTERN = r"\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}\n"
+
+# Commands
+START = "start"
+STOP = "stop"
+STATUS = "status"
+CANCEL = "cancel"
 
 
 def main():
@@ -30,13 +45,15 @@ def main():
     parser.add_argument("--version", "-v", action="version", version="%(prog)s " + str(VERSION))
 
     # TODO Edit mode?
-    parser.add_argument("mode", choices=[START, STOP], help="What to do")
-    # Start / Stop
+    parser.add_argument("mode", help="What to do",
+        choices=[START, STOP, CANCEL, STATUS])
+
+    # Start / Stop flags
     # work start
-    # work stop --at 12:20 / -t 9
+    # work stop --at 12:20 / -a 9
     # work start --from -10 / -f 10
     time_group = parser.add_mutually_exclusive_group()
-    time_group.add_argument("--at", "-t", metavar="TIME",
+    time_group.add_argument("--at", "-a", metavar="TIME",
         help="Start at the specified time (exact)")
     time_group.add_argument("--from", "-f", dest="from_", metavar="OFFSET", type=int,
         help="Start at the current time minus (or plus) the given offset")
@@ -57,12 +74,22 @@ def main():
         start(selected_time)
     elif args.mode == STOP:
         stop(selected_time)
+    elif args.mode == CANCEL:
+        cancel()
+    elif args.mode == STATUS:
+        status()
     else:
         raise NotImplementedError("Mode " + args.mode + " is not implemented yet!")
 
 
+### Modes ###
+
+
 def start(start_time_dt):
-    """ Start the protocol with the given start time. """
+    """
+    Start the protocol with the given start time.
+    Exits on termination.
+    """
 
     if is_running_safe():
         print("Can't start protocol – a run is still active!")
@@ -71,10 +98,14 @@ def start(start_time_dt):
     create_run_file_safe(start_time_dt)
 
     print("Started work at {}".format(start_time_dt.strftime(TIME_FORMAT_READABLE)))
+    exit()
 
 
 def stop(end_time_dt):
-    """ Stop the protocol with the given end time. """
+    """
+    Stop the protocol with the given end time.
+    Exits on termination.
+    """
 
     if not is_running_safe():
         print("Can't stop protocol – no run is currently active!")
@@ -85,6 +116,40 @@ def stop(end_time_dt):
     add_new_protocol_entry_safe(start_time_dt, end_time_dt)
 
     print("Stopped work at {}".format(end_time_dt.strftime(TIME_FORMAT_READABLE)))
+    exit()
+
+
+def cancel():
+    """
+    Cancels the current run.
+    Exits on termination.
+    """
+
+    if is_running_safe():
+        _purge_run_file()
+        print("Run cancelled")
+    else:
+        print("No active run")
+
+    exit()
+
+
+def status():
+    """
+    Print the current status.
+    Exits on termination.
+    """
+
+    if not is_running_safe():
+        print("Inactive")
+        return
+
+    start_time_dt = parse_run_file_safe()
+    print("Active since {}".format(start_time_dt.strftime(TIME_FORMAT_READABLE)))
+    exit()
+
+
+### Other functions ###
 
 
 def check_dir_or_create():
@@ -325,9 +390,7 @@ def _ensure_protocol_integrity():
     with open(INFO_FILE_PATH) as info_file:
         info_file_content = info_file.read()
         info_file_split = info_file_content.split("/")
-        info_file_match = re.match(
-            r"work-time-protocol/protocol-v(\d{1,2})/last-edit:(\d{4}-\d{2}-\d{2}\s\d{2}:\d{2})/hash:([^\n]+)\n",
-            info_file_content)
+        info_file_match = re.fullmatch(INFO_FILE_PATTERN, info_file_content)
 
     if (not len(info_file_split) == 4 or not info_file_match):
         raise IOError("Invalid info file at {}".format(INFO_FILE_PATH))
@@ -337,23 +400,24 @@ def _ensure_protocol_integrity():
     if parsed_version != PROTOCOL_VERSION:
         raise IOError("Unexpected protocol version {}, expected {}".format(parsed_version, PROTOCOL_VERSION))
 
-    # Edit time corresponds to file modification time (allows up to 0.5 seconds difference)
-    try:
-        parsed_edit_time_dt = dt.datetime.strptime(info_file_match.group(2), TIME_FORMAT)
-    except ValueError:
-        raise IOError("Invalid time format \"{}\", expected \"{}\"".format(info_file_match.group(2), TIME_FORMAT))
-
-    protocol_mtime_dt = dt.datetime.fromtimestamp(os.path.getmtime(PROTOCOL_FILE_PATH))
-    if 0.5 < abs((protocol_mtime_dt - parsed_edit_time_dt).total_seconds()):
-        raise IOError("\"Last edit\" time does not correspond to system edit time of protocol file:\n"
-            + "System responded: {}\n".format(protocol_mtime_dt.strftime(TIME_FORMAT))
-            + "\"Last edit\" time: {}".format(parsed_edit_time_dt.strftime(TIME_FORMAT)))
-
     # Hash matches?
     parsed_hash = info_file_match.group(3)
     protocol_file_hash = _hash_protocol_file()
     if parsed_hash != protocol_file_hash:
         raise IOError("The info file contains a hash that does not correspond to the actual protocol file.")
+
+    # Edit time corresponds to file modification time
+    try:
+        parsed_edit_time_dt = dt.datetime.strptime(info_file_match.group(2), TIME_FORMAT)
+    except ValueError:
+        raise IOError("Invalid time format \"{}\", expected \"{}\"".format(info_file_match.group(2), TIME_FORMAT))
+
+    # We allow anything less than one minute difference, as we do not store the seconds
+    protocol_mtime_dt = dt.datetime.fromtimestamp(os.path.getmtime(PROTOCOL_FILE_PATH))
+    if 60 <= ((protocol_mtime_dt - parsed_edit_time_dt).total_seconds()):
+        print("Warning! \"Last edit\" time does not correspond to system edit time of protocol file:\n"
+            + "System responded: {}\n".format(protocol_mtime_dt.strftime(TIME_FORMAT))
+            + "\"Last edit\" time: {}".format(parsed_edit_time_dt.strftime(TIME_FORMAT)))
 
 
 def _hash_protocol_file():
@@ -420,9 +484,14 @@ def _parse_run_file(purge):
         contents = run_file.readlines()
 
     if purge:
-        os.remove(RUN_FILE_PATH)
+        _purge_run_file()
 
     return dt.datetime.strptime(contents[0][:-1], TIME_FORMAT)
+
+
+def _purge_run_file():
+    """ Trigger removal of the run file. """
+    os.remove(RUN_FILE_PATH)
 
 
 def create_run_file_safe(start_time_dt):
@@ -462,7 +531,7 @@ def _run_file_is_valid():
     with open(RUN_FILE_PATH, "r") as run_file:
         run_file_content = run_file.read()
 
-    return re.fullmatch(r"\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}\n", run_file_content) is not None
+    return re.fullmatch(TIME_PATTERN, run_file_content) is not None
 
 
 ### Main program trigger ###
