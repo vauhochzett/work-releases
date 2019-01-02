@@ -35,7 +35,7 @@ def test_parse_time_at():
     ]
 
     for given_str, expected_result in test_cases:
-        actual_result = work.parse_time_at(given_str)
+        actual_result = work.parse_at_parameter(given_str)
         if not times_are_equal(expected_result, actual_result):
             print_error("test_parse_time_at", expected_result, actual_result, TIME_FORMATTER)
             return

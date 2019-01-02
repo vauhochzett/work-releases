@@ -9,532 +9,306 @@ assert sys.version_info >= (3, 6)
 import argparse
 import csv
 import datetime as dt
+from enum import Enum
 import hashlib
 import os
 import re
 import time
 
+import work_dao as dao
 
-# Versions
-VERSION = 0.2
-PROTOCOL_VERSION = 1
 
-# Paths
-PROTOCOL_DIRECTORY = os.path.expanduser("~/.work")
-PROTOCOL_FILE_PATH = os.path.join(PROTOCOL_DIRECTORY, "protocol.wprot")
-INFO_FILE_PATH = os.path.join(PROTOCOL_DIRECTORY, "info.winf")
-RUN_FILE_PATH = os.path.join(PROTOCOL_DIRECTORY, "running.wrun")
+VERSION = 0.3
 
 # Formats
-TIME_FORMAT = "%Y-%m-%d %H:%M"
 TIME_FORMAT_READABLE = "%H:%M (on %d.%m.%Y)"
 
-# Patterns
-INFO_FILE_PATTERN = r"work-time-protocol/protocol-v(\d{1,2})/last-edit:(\d{4}-\d{2}-\d{2}\s\d{2}:\d{2})/hash:([^\n]+)\n"
-TIME_PATTERN = r"\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}\n"
-
 # Commands
-START = "start"
-STOP = "stop"
-STATUS = "status"
-CANCEL = "cancel"
+START_NAMES =  ["start", "1"]
+STOP_NAMES =   ["stop", "0"]
+CANCEL_NAMES = ["cancel", "c"]
+STATUS_NAMES = ["status", "s"]
+
+TIME_MODES = START_NAMES + STOP_NAMES
+
+# Status flag
+class RunStatus(Enum):
+	STOPPED = 0
+	RUNNING = 1
 
 
-def main():
-    parser = argparse.ArgumentParser(prog="work")
-    parser.add_argument("--version", "-v", action="version", version="%(prog)s " + str(VERSION))
+def main() -> None:
+	parser = argparse.ArgumentParser(prog="work")
+	parser.add_argument("--version", "-v", action="version", version="%(prog)s " + str(VERSION))
+	parser.add_argument("--debug", "-d", action="store_true")
 
-    # TODO Edit mode?
-    parser.add_argument("mode", help="What to do",
-        choices=[START, STOP, CANCEL, STATUS])
+	modes = parser.add_subparsers(title="modes", dest="mode")
 
-    # Start / Stop flags
-    # work start
-    # work stop --at 12:20 / -a 9
-    # work start --from -10 / -f 10
-    time_group = parser.add_mutually_exclusive_group()
-    time_group.add_argument("--at", "-a", metavar="TIME",
-        help="Start at the specified time (exact)")
-    time_group.add_argument("--from", "-f", dest="from_", metavar="OFFSET", type=int,
-        help="Start at the current time minus (or plus) the given offset")
+	start_mode = modes.add_parser(START_NAMES[0], aliases=START_NAMES, help="Start the protocol")
+	start_mode.set_defaults(func=start)
 
-    args = parser.parse_args()
+	stop_mode = modes.add_parser(STOP_NAMES[0], aliases=STOP_NAMES, help="Stop the protocol")
+	stop_mode.set_defaults(func=stop)
 
-    # Make sure we have a working directory to use.
-    check_dir_or_create()
-    # Verify the protocol integrity
-    ensure_protocol_integrity_safe()
+	cancel_mode = modes.add_parser(CANCEL_NAMES[0], aliases=CANCEL_NAMES, help="Cancel the current run")
+	cancel_mode.set_defaults(func=cancel)
 
-    # start / stop mode: Parse the requested time
-    selected_time = None
-    if args.mode in [START, STOP]:
-        selected_time = get_time(args)
+	status_mode = modes.add_parser(STATUS_NAMES[0], aliases=STATUS_NAMES, help="Print the current status")
+	status_mode.set_defaults(func=status)
 
-    if args.mode == START:
-        start(selected_time)
-    elif args.mode == STOP:
-        stop(selected_time)
-    elif args.mode == CANCEL:
-        cancel()
-    elif args.mode == STATUS:
-        status()
-    else:
-        raise NotImplementedError("Mode " + args.mode + " is not implemented yet!")
+	# Shared start / stop flags
+	# work start
+	# work stop --at 12:20 / -a 9
+	# work start --from -10 / -f 10
+	for time_mode_parser in [start_mode, stop_mode]:
+		time_group = time_mode_parser.add_mutually_exclusive_group()
+		time_group.add_argument("--at", "-a", metavar="TIME",
+			help="Start at the specified time (exact)")
+		time_group.add_argument("--from", "-f", dest="from_", metavar="OFFSET", type=int,
+			help="Start at the current time minus (-x) or plus (x) the given offset")
+
+	args = parser.parse_args()
+
+	# For lack of a required flag
+	if args.mode is None:
+		exit_with(parser.format_usage())
+
+	try:
+		# Verify the protocol integrity
+		dao.ensure_protocol_integrity()
+
+		# Run
+		args.func(args)
+	# In case of an exception, print the message and exit.
+	except Exception as err:
+		if (args.debug):
+			raise err
+		else:
+			error(err)
 
 
 ### Modes ###
 
 
-def start(start_time_dt):
-    """
-    Start the protocol with the given start time.
-    Exits on termination.
-    """
+def start(args) -> None:
+	"""
+	Start the protocol with the given start time.
+	Exits on termination.
+	"""
 
-    if is_running_safe():
-        print("Can't start protocol – a run is still active!")
-        exit()
+	if dao.run_active():
+		exit_with("Can't start protocol – a run is still active!")
 
-    create_run_file_safe(start_time_dt)
+	start_time_dt = get_time(args)
+	dao.start_run(start_time_dt)
 
-    print("Started work at {}".format(start_time_dt.strftime(TIME_FORMAT_READABLE)))
-    exit()
+	exit_with("Started work at {}".format(start_time_dt.strftime(TIME_FORMAT_READABLE)))
 
 
-def stop(end_time_dt):
-    """
-    Stop the protocol with the given end time.
-    Exits on termination.
-    """
+def stop(args) -> None:
+	"""
+	Stop the protocol with the given end time.
+	Exits on termination.
+	"""
 
-    if not is_running_safe():
-        print("Can't stop protocol – no run is currently active!")
-        exit()
+	start_time_dt = dao.get_start_time()
 
-    # Parse the run file and delete it
-    start_time_dt = parse_run_file_safe(purge=True)
-    add_new_protocol_entry_safe(start_time_dt, end_time_dt)
+	if start_time_dt is None:
+		exit_with("Can't stop protocol – no run is currently active!")
 
-    print("Stopped work at {}".format(end_time_dt.strftime(TIME_FORMAT_READABLE)))
-    exit()
+	end_time_dt = get_time(args)
 
+	if end_time_dt < start_time_dt:
+		exit_with("Requested end time is before the start time {}".format(start_time_dt.strftime(TIME_FORMAT_READABLE)))
 
-def cancel():
-    """
-    Cancels the current run.
-    Exits on termination.
-    """
+	if end_time_dt == start_time_dt:
+		dao.cancel_run()
+		exit_with("End time is identical to start time – run cancelled.")
 
-    if is_running_safe():
-        _purge_run_file()
-        print("Run cancelled")
-    else:
-        print("No active run")
+	# Preconditions met: Run can be stopped.
+	dao.stop_run(end_time_dt)
+	exit_with("Stopped work at {}".format(end_time_dt.strftime(TIME_FORMAT_READABLE)))
 
-    exit()
 
+def cancel(args) -> None:
+	"""
+	Cancels the current run.
+	Exits on termination.
+	"""
 
-def status():
-    """
-    Print the current status.
-    Exits on termination.
-    """
+	if not dao.run_active():
+		exit_with("No active run")
+	else:
+		dao.cancel_run()
+		exit_with("Run cancelled")
 
-    if not is_running_safe():
-        print("Inactive")
-        return
 
-    start_time_dt = parse_run_file_safe()
-    print("Active since {}".format(start_time_dt.strftime(TIME_FORMAT_READABLE)))
-    exit()
+def status(args) -> None:
+	"""
+	Print the current status.
+	Exits on termination.
+	"""
 
+	start_time_dt = dao.get_start_time()
 
-### Other functions ###
+	if start_time_dt == None:
+		exit_with("Inactive")
+	else:
+		exit_with("Started at {}".format(start_time_dt.strftime(TIME_FORMAT_READABLE)))
 
 
-def check_dir_or_create():
-    """
-    Check if the working directory exists.
-    If not: create.
-    If the name is taken by a file: Print an error and exit.
-    """
+### Shared functionality ###
 
-    if not os.path.lexists(PROTOCOL_DIRECTORY):
-        os.mkdir(PROTOCOL_DIRECTORY)
-        print("Initialized the directory {}".format(PROTOCOL_DIRECTORY))
 
-    if not os.path.isdir(PROTOCOL_DIRECTORY):
-        error("Protocol directory path is taken by a file; please delete it.")
+def get_time(args) -> dt.datetime:
+	"""
+	Evaluate the args how a time is supposed to be calculated.
+	Given with --at: Return it.
+	Not given or based on offset: Calculate based on current time
 
+	Modes:
+	- --at XX   : complete time
+	- --from XX : current time, offset by given value
+	- (nothing) : current time, rounded
 
-def get_time(args):
-    """
-    Evaluate the args how a time is supposed to be calculated.
-    Given with --at: Return it.
-    Not given or based on offset: Calculate based on current time
+	Keyword arguments:
+	- args          : command line args, containing all required info
+	"""
 
-    Modes:
-    - --at XX   : complete time
-    - --from XX : current time, offset by given value
-    - (nothing) : current time, rounded
+	time_dt = None
+	baseline_dt = dt.datetime.now()
 
-    Keyword arguments:
-    - args          : command line args, containing all required info
-    """
+	if args.at:
+		# Parse the given time
+		time_dt = parse_at_parameter(args.at)
+	elif args.from_:
+		# Baseline offset by given number of minutes
+		time_dt = get_time_offset(baseline_dt, args.mode, args.from_)
+	else:
+		# Use baseline time and round
+		time_dt = get_time_rounded(baseline_dt, args.mode)
 
-    baseline_dt = dt.datetime.now()
+	# Round the time to 0 seconds
+	return time_dt.replace(second=0, microsecond=0)
 
-    if args.at:
-        # Parse the given time
-        return parse_time_at(args.at)
-    elif args.from_:
-        # Baseline offset by given number of minutes
-        return get_time_offset(baseline_dt, args.mode, args.from_)
 
-    # "else": Use baseline time and round
-    return get_time_rounded(baseline_dt, args.mode)
+def parse_at_parameter(argument: str) -> dt.datetime:
+	"""
+	Return the time corresponding to the given string.
+	Possible inputs:
+	- 1:1 / 12:30 / 15:9 (%H:%M)
+	- 2 / 19 / 23 (%H)
 
+	Returns: a datetime object
+	"""
 
-def parse_time_at(time_at_str):
-    """
-    Return the time corresponding to the given string.
-    Possible inputs:
-    - 1:1 / 12:30 / 15:9 (%H:%M)
-    - 2 / 19 / 23 (%H)
+	if re.fullmatch(r"\d{1,2}", argument):
+		argument += ":00"
 
-    Returns: a datetime object
-    """
+	match = re.fullmatch(r"(\d{1,2}):(\d{1,2})", argument)
 
-    if re.fullmatch(r"\d{1,2}", time_at_str):
-        time_at_str += ":00"
+	if not match:
+		raise ValueError("String given to --at can only be of format \\d{1,2} or \\d{1,2}:\\d{1,2}")
 
-    match = re.fullmatch(r"(\d{1,2}):(\d{1,2})", time_at_str)
+	hour = int(match.group(1))
+	minute = int(match.group(2))
 
-    if not match:
-        raise ValueError("String given to --at can only be of format \\d{1,2} or \\d{1,2}:\\d{1,2}")
+	return dt.datetime.now().replace(hour=hour, minute=minute)
 
-    hour = int(match.group(1))
-    minute = int(match.group(2))
 
-    return dt.datetime.now().replace(hour=hour, minute=minute)
+def get_time_offset(baseline: dt.datetime, mode: str, offset: int) -> dt.datetime:
+	"""
+	Return the given time offset by the given minutes.
+	Rounds the input time to the nearest 5-minute bucket, based on the given mode.
 
+	Returns: a datetime object
+	"""
 
-def get_time_offset(baseline_dt, offset, mode):
-    """
-    Return the given time offset by the given minutes.
-    Rounds the input time to the nearest 5-minute bucket, based on the given mode.
+	check_parameters_get_time(baseline=baseline, mode=mode, offset=offset)
 
-    Returns: a datetime object
-    """
+	# Round to the nearest 5-minute bucket
+	baseline = get_time_rounded(baseline, mode, buckets=5)
 
-    check_parameters_get_time(baseline_dt=baseline_dt, offset=offset, mode=mode)
+	delta = dt.timedelta(minutes=offset)
+	return baseline + delta
 
-    # Round to the nearest 5-minute bucket
-    baseline_dt = get_time_rounded(baseline_dt, mode, buckets=5)
 
-    delta = dt.timedelta(minutes=offset)
-    return baseline_dt + delta
+def get_time_rounded(baseline: dt.datetime, mode: str, buckets:int = 15) -> dt.datetime:
+	"""
+	Round the given baseline time down (mode start) or up (mode stop).
+	returns : the resulting struct_time
 
+	Keyword arguments:
+	- baseline_time : The baseline (datetime object)
+	- mode          : start (down) or stop (up)
+	- buckets       : time buckets to round to (default=15)
 
-def get_time_rounded(baseline_dt, mode, buckets=15):
-    """
-    Round the given baseline time down (mode start) or up (mode stop).
-    returns : the resulting struct_time
+	Returns: a datetime object
+	"""
 
-    Keyword arguments:
-    - baseline_time : The baseline (datetime object)
-    - mode          : start (down) or stop (up)
-    - buckets       : time buckets to round to (default=15)
+	check_parameters_get_time(baseline=baseline, mode=mode, buckets=buckets)
 
-    Returns: a datetime object
-    """
+	modulo_min = baseline.minute % buckets
 
-    check_parameters_get_time(baseline_dt=baseline_dt, mode=mode, buckets=buckets)
+	# Time is already rounded
+	if modulo_min == 0:
+		return baseline
 
-    modulo_min = baseline_dt.minute % buckets
+	offset = dt.timedelta(minutes=-modulo_min)
 
-    # Time is already rounded
-    if modulo_min == 0:
-        return baseline_dt
+	# start: Round down (done); stop: Round up (+buckets)
+	if mode in STOP_NAMES:
+		offset += dt.timedelta(minutes=buckets)
 
-    offset = dt.timedelta(minutes=-modulo_min)
+	return baseline + offset
 
-    # Start: Round down (done); Stop: Round up (+buckets)
-    if mode == STOP:
-        offset += dt.timedelta(minutes=buckets)
 
-    return baseline_dt + offset
+def check_parameters_get_time(
+		baseline:dt.datetime = None,
+		mode:str = None,
+		offset:int = None,
+		buckets: int = None
+	) -> None:
+	""" Checks all given parameters. """
 
+	if baseline is not None and not isinstance(baseline, dt.datetime):
+		raise TypeError("baseline_time needs to be given as a datetime; got: {} of type {}"
+			.format(baseline, type(baseline)))
 
-def check_parameters_get_time(baseline_dt=None, mode=None, offset=None, buckets=None):
-    """ Checks all given parameters. """
+	if offset is not None and not isinstance(offset, (int, float)):
+		raise TypeError("offset needs to be given as an int or float; got: {} of type {}"
+			.format(offset, type(offset)))
 
-    if baseline_dt is not None and not isinstance(baseline_dt, dt.datetime):
-        raise TypeError("baseline_time needs to be given as a datetime; got: {} of type {}"
-            .format(baseline_dt, type(baseline_dt)))
+	if mode is not None and mode not in TIME_MODES:
+		raise ValueError("mode expected to be one of {}; got: {}".format(TIME_MODES, mode))
 
-    if offset is not None and not isinstance(offset, (int, float)):
-        raise TypeError("offset needs to be given as an int or float; got: {} of type {}"
-            .format(offset, type(offset)))
+	if buckets is not None and (buckets < 1 or buckets > 60):
+		raise ValueError("buckets expected to be in range [1, 60]; got: {}".format(buckets))
 
-    if mode is not None and mode not in [START, STOP]:
-        raise ValueError("mode expected to be one of [" + START + ", " + STOP + "]; got: " + mode)
 
-    if buckets is not None and (buckets < 1 or buckets > 60):
-        raise ValueError("buckets expected to be in range [1, 60]; got: " + buckets)
+### Output ###
 
 
-### Utils ###
+def exit_with(msg: str) -> None:
+	""" Print message and exit. """
+	print(msg)
+	sys.exit(0)
 
 
-def _datetime_from_struct_time(struct_time):
-    return dt.datetime.fromtimestamp(time.mktime(struct_time))
+def error(err) -> None:
+	""" Print error and exit. """
+	print("ERROR: {}".format(err))
+	sys.exit(1)
 
 
-def error(err):
-    """ Print error and exit. """
-    _print_err(err)
-    exit(1)
+### Convenience functions ###
 
 
-def _print_err(err):
-    print("ERROR: {}".format(err))
-
-
-def _run_safe(executable):
-    """
-    Run the given executable and catch any exceptions it raises.
-    In case of such an exception, print the message and exit.
-    """
-
-    try:
-        return executable()
-    except Exception as err:
-        error(err)
-
-
-### File DAO ###
-
-### Protocol and info I/O ###
-
-
-def add_new_protocol_entry_safe(start_time_dt, end_time_dt, comment=""):
-    """
-    Add the given elements to the end of the protocol file.
-    Checks validity of the info file and updates it after write.
-
-    Side-effects: In case of an error, print the corresponding error message and exit.
-    """
-    _run_safe(lambda: _add_new_protocol_entry(start_time_dt, end_time_dt, comment))
-
-
-def _add_new_protocol_entry(start_time_dt, end_time_dt, comment=""):
-    """
-    Add the given elements to the end of the protocol file.
-    Raises if integrity of protocol or info file can't be verified.
-    """
-
-    _ensure_protocol_integrity()
-
-    with open(PROTOCOL_FILE_PATH, "a") as protocol_file:
-        fmt = lambda d: d.strftime(TIME_FORMAT)
-        protocol_writer = csv.writer(protocol_file)
-        protocol_writer.writerow([fmt(start_time_dt), fmt(end_time_dt), comment])
-
-    # Update the edit time and hash
-    _update_info_file()
-
-
-def _update_info_file():
-    """ Update the info file with the current time and a new protocol file hash. """
-
-    content = "work-time-protocol/protocol-v{}/last-edit:{}/hash:{}\n".format(
-        PROTOCOL_VERSION,
-        dt.datetime.now().strftime(TIME_FORMAT),
-        _hash_protocol_file()
-    )
-
-    with open(INFO_FILE_PATH, "w") as info_file:
-        info_file.write(content)
-
-
-def ensure_protocol_integrity_safe():
-    """
-    Check if a protocol exists and the corresponding info file matches it.
-
-    Side-effects: In case of an error, print the corresponding error message and exit.
-    """
-    _run_safe(_ensure_protocol_integrity)
-
-
-def _ensure_protocol_integrity():
-    """
-    Check if a protocol exists and the corresponding info file matches it.
-    Raises if not.
-    """
-
-    protocol_file_exists = os.path.lexists(PROTOCOL_FILE_PATH)
-    protocol_info_exists = os.path.lexists(INFO_FILE_PATH)
-
-    # If the files both don't exist, they can be created safely.
-    if not protocol_file_exists and not protocol_info_exists:
-        return
-
-    # If just one file exists, something has gone wrong.
-    if protocol_file_exists ^ protocol_info_exists:
-        raise IOError("A required file is missing! (Either the protocol or the protocol info file does not exist.)")
-
-    info_file_content = None
-    info_file_split = []
-    info_file_match = None
-    with open(INFO_FILE_PATH) as info_file:
-        info_file_content = info_file.read()
-        info_file_split = info_file_content.split("/")
-        info_file_match = re.fullmatch(INFO_FILE_PATTERN, info_file_content)
-
-    if (not len(info_file_split) == 4 or not info_file_match):
-        raise IOError("Invalid info file at {}".format(INFO_FILE_PATH))
-
-    # Version as expected?
-    parsed_version = int(info_file_match.group(1))
-    if parsed_version != PROTOCOL_VERSION:
-        raise IOError("Unexpected protocol version {}, expected {}".format(parsed_version, PROTOCOL_VERSION))
-
-    # Hash matches?
-    parsed_hash = info_file_match.group(3)
-    protocol_file_hash = _hash_protocol_file()
-    if parsed_hash != protocol_file_hash:
-        raise IOError("The info file contains a hash that does not correspond to the actual protocol file.")
-
-    # Edit time corresponds to file modification time
-    try:
-        parsed_edit_time_dt = dt.datetime.strptime(info_file_match.group(2), TIME_FORMAT)
-    except ValueError:
-        raise IOError("Invalid time format \"{}\", expected \"{}\"".format(info_file_match.group(2), TIME_FORMAT))
-
-    # We allow anything less than one minute difference, as we do not store the seconds
-    protocol_mtime_dt = dt.datetime.fromtimestamp(os.path.getmtime(PROTOCOL_FILE_PATH))
-    if 60 <= ((protocol_mtime_dt - parsed_edit_time_dt).total_seconds()):
-        print("Warning! \"Last edit\" time does not correspond to system edit time of protocol file:\n"
-            + "System responded: {}\n".format(protocol_mtime_dt.strftime(TIME_FORMAT))
-            + "\"Last edit\" time: {}".format(parsed_edit_time_dt.strftime(TIME_FORMAT)))
-
-
-def _hash_protocol_file():
-    """ Return a has hex digest representing the protocol file. """
-
-    with open(PROTOCOL_FILE_PATH, "r") as protocol_file:
-        c = protocol_file.read()
-        return hashlib.md5(c.encode("utf-8")).hexdigest()
-
-
-### Run file I/O ###
-
-
-def is_running_safe():
-    """
-    Try to check if a run file exists.
-
-    Side-effects: In case of an invalid run file, print the corresponding error message and exit.
-    """
-    return _run_safe(_is_running)
-
-
-def _is_running():
-    """
-    Check if a run file exists and if yes, whether it is valid.
-    Raises if an invalid run file is found.
-    """
-
-    if not _run_file_exists():
-        return False
-
-    if not _run_file_is_valid():
-        raise IOError("Invalid run file found!")
-
-    return True
-
-
-def parse_run_file_safe(purge=False):
-    """
-    Try to parse the run file.
-
-    Side-effects: In case of an error, print the corresponding error message and exit.
-    """
-    return _run_safe(lambda: _parse_run_file(purge))
-
-
-def _parse_run_file(purge):
-    """
-    Try to parse the run file.
-    Raises if the file does not exist or is of invalid format.
-
-    Keyword arguments:
-    - purge : Delete the file after reading (to stop the run).
-    """
-
-    if not _run_file_exists():
-        raise IOError("Could not read run file: It does not exist at {}!".format(RUN_FILE_PATH))
-
-    if not _run_file_is_valid():
-        raise IOError("Invalid run file! Please delete or fix. (Path: {})".format(RUN_FILE_PATH))
-
-    contents = None
-    with open(RUN_FILE_PATH, "r") as run_file:
-        contents = run_file.readlines()
-
-    if purge:
-        _purge_run_file()
-
-    return dt.datetime.strptime(contents[0][:-1], TIME_FORMAT)
-
-
-def _purge_run_file():
-    """ Trigger removal of the run file. """
-    os.remove(RUN_FILE_PATH)
-
-
-def create_run_file_safe(start_time_dt):
-    """
-    Try to create a run file with the given time.
-
-    Side-effects: In case of an error, print the corresponding error message and exit.
-    """
-    _run_safe(lambda: _create_run_file(start_time_dt))
-
-
-def _create_run_file(start_time_dt):
-    """
-    Create a run file with the given start time.
-    Raises if file exists.
-    """
-
-    if _run_file_exists():
-        raise IOError("Run file exists already! Could not create.")
-
-    with open(RUN_FILE_PATH, "w") as run_file:
-        run_file.write(start_time_dt.strftime(TIME_FORMAT) + "\n")
-
-
-def _run_file_exists():
-    """ Return if the run file exists. """
-    return os.path.lexists(RUN_FILE_PATH)
-
-
-def _run_file_is_valid():
-    """
-    Return if the run file is valid.
-    Raises if file does not exist.
-    """
-
-    run_file_content = None
-    with open(RUN_FILE_PATH, "r") as run_file:
-        run_file_content = run_file.read()
-
-    return re.fullmatch(TIME_PATTERN, run_file_content) is not None
+def _datetime_from_struct_time(struct_time: time.struct_time) -> dt.datetime:
+	return dt.datetime.fromtimestamp(time.mktime(struct_time))
 
 
 ### Main program trigger ###
 
 if __name__ == "__main__":
-    main()
+	main()
