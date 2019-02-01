@@ -10,7 +10,7 @@ import hashlib
 import os
 import re
 import time
-from typing import List, Iterator, Tuple, Dict
+from typing import List, Iterator, Tuple, Dict, Optional
 
 
 PROTOCOL_VERSION = 2
@@ -30,7 +30,7 @@ TIME_PATTERN = r"\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}"
 YEAR_DIR_PATTERN = r"\d{4}"
 MONTH_DIR_PATTERN = r"([1-9]|1[0-2])"
 DAY_PATTERN = r"([1-2]?[1-9]|3[0-1])"
-DAY_FILE_PATTERN = DAY_PATTERN + "\." + PROTOCOL_FILE_EXTENSION
+DAY_FILE_PATTERN = DAY_PATTERN + r"\." + PROTOCOL_FILE_EXTENSION
 
 
 ### Interface ###
@@ -50,6 +50,9 @@ def stop_run(end_time: dt.datetime) -> None:
 	""" Stop a run at the given time. Raises on invalid operation. """
 
 	start_time = get_start_time()
+	if start_time is None:
+		raise RuntimeError("Tried to stop, but no run is active!")
+
 	_add_new_protocol_entry(start_time, end_time)
 	os.remove(RUN_FILE_PATH)
 
@@ -64,7 +67,7 @@ def run_active() -> bool:
 	return get_start_time() != None
 
 
-def get_start_time():
+def get_start_time() -> Optional[dt.datetime]:
 	"""
 	Try to retrieve the start time from the run file.
 
@@ -82,6 +85,41 @@ def get_start_time():
 		return dt.datetime.strptime(content, TIME_FORMAT)
 	except ValueError:
 		raise IOError("Invalid run file! Please delete or fix. (Path: {})".format(RUN_FILE_PATH))
+
+
+def get_entries(
+		year:Optional[int] = None,
+		month:Optional[int] = None,
+		day:Optional[int] = None
+	) -> List[Tuple[dt.datetime, dt.datetime]]:
+	""" Load all currently stored entries (excluding a possible active run). """
+
+	_verify_date_arguments(year=year, month=month, day=day)
+
+	if protocol_empty():
+		return []
+
+	entries_container:ProtocolMeta = ProtocolMeta()
+
+	# Load all
+	if year is None:
+		entries_container = _load_protocol()
+	# Only year given -> Load all months in the given year
+	elif month is None:
+		entries_container = _load_protocol_year(year=year)
+	# Only year and month given -> Load all days in the given month
+	elif day is None:
+		entries_container = _load_protocol_month(year=year, month=month)
+	# y, m, d given -> Load given day
+	else:
+		entries_container = _load_protocol_day(year=year, month=month, day=day)
+
+	return entries_container.get_entries()
+
+
+def protocol_empty() -> bool:
+	""" Fast check if the protocol is empty. """
+	return not _list_protocol_years()
 
 
 def ensure_protocol_integrity() -> None:
@@ -132,7 +170,21 @@ def ensure_protocol_integrity() -> None:
 	parsed_hash = info_file_match.group(3)
 	protocol_file_hash = _get_protocol_hash()
 	if parsed_hash != protocol_file_hash:
-		raise IOError("The info file contains a hash that does not correspond to the actual protocol file.")
+		raise IOError("The info file contains a hash that does not correspond to the actual protocol file.\n"
+			+ "Expected: {}".format(protocol_file_hash))
+
+
+def update_info_file() -> None:
+	""" Update the info file with the current time and a new protocol file hash. """
+
+	content = "work-time-protocol/protocol-v{}/last-edit:{}/hash:{}\n".format(
+		PROTOCOL_VERSION,
+		dt.datetime.now().strftime(TIME_FORMAT),
+		_get_protocol_hash()
+	)
+
+	with open(INFO_FILE_PATH, "w") as info_file:
+		info_file.write(content)
 
 
 ### Protocol container classes ###
@@ -149,13 +201,18 @@ class ProtocolMeta(object):
 
 
 class ProtocolDay(ProtocolMeta):
-	""" Container for a protocol day. """
+	""" Container for a protocol day. Ensures validity on creation. """
 
 	def __init__(self, year: int, month: int, day: int):
 		""" Ctor. """
 		self.year = year
 		self.month = month
 		self.day = day
+
+		# Ensure validity of date and path
+		_verify_date_arguments(year=year, month=month, day=day)
+		if not os.path.lexists(self.get_path()):
+			raise IOError("This ProtocolDay is invalid; no file found at {}".format(self.get_path()))
 
 
 	def get_path(self) -> str:
@@ -260,6 +317,9 @@ def _add_new_protocol_entry(start_time: dt.datetime, end_time: dt.datetime) -> N
 	if end_time <= start_time:
 		raise ValueError("End time is not after start time!")
 
+	if start_time.date() != end_time.date():
+		raise ValueError("Start and end lie on different dates!")
+
 	_ensure_cwd_exists()
 	file_path = _get_current_protocol_file_path()
 
@@ -269,20 +329,7 @@ def _add_new_protocol_entry(start_time: dt.datetime, end_time: dt.datetime) -> N
 		protocol_writer.writerow([fmt(start_time), fmt(end_time)])
 
 	# Update the edit time and hash
-	_update_info_file()
-
-
-def _update_info_file() -> None:
-	""" Update the info file with the current time and a new protocol file hash. """
-
-	content = "work-time-protocol/protocol-v{}/last-edit:{}/hash:{}\n".format(
-		PROTOCOL_VERSION,
-		dt.datetime.now().strftime(TIME_FORMAT),
-		_get_protocol_hash()
-	)
-
-	with open(INFO_FILE_PATH, "w") as info_file:
-		info_file.write(content)
+	update_info_file()
 
 
 def _get_protocol_hash() -> str:
@@ -302,7 +349,7 @@ def _get_protocol_hash() -> str:
 
 
 def _load_protocol() -> Protocol:
-	""" Load all ProtocolEntry objects. """
+	""" Load all ProtocolEntry objects (lazily). """
 
 	years:List[int] = _list_protocol_years()
 	years_p:Dict[int, ProtocolYear] = _load_protocol_from_years(years)
@@ -310,25 +357,37 @@ def _load_protocol() -> Protocol:
 
 
 def _load_protocol_from_years(years: List[int]) -> Dict[int, ProtocolYear]:
-	""" Load ProtocolEntry objects for all given years. """
+	""" Load ProtocolEntry objects for all given years (lazily). """
 
 	result = {}
 	for year in years:
-		months:List[int] = _list_protocol_months(year)
-		months_p:Dict[int, ProtocolMonth] = _load_protocol_from_months(year, months)
-		result[year] = ProtocolYear(year=year, months_p=months_p)
+		result[year] = _load_protocol_year(year=year)
 	return result
+
+
+def _load_protocol_year(year: int) -> ProtocolYear:
+	""" Load protocol for the given year (lazily). """
+
+	months:List[int] = _list_protocol_months(year)
+	months_p:Dict[int, ProtocolMonth] = _load_protocol_from_months(year, months)
+	return ProtocolYear(year=year, months_p=months_p)
 
 
 def _load_protocol_from_months(year: int, months: List[int]) -> Dict[int, ProtocolMonth]:
-	""" Load ProtocolEntry objects for all given months. """
+	""" Load ProtocolEntry objects for all given months (lazily). """
 
 	result = {}
 	for month in months:
-		days:List[int] = _list_protocol_days(year, month)
-		days_p:Dict[int, ProtocolDay] = _load_protocol_from_days(year, month, days)
-		result[month] = ProtocolMonth(year=year, month=month, days_p=days_p)
+		result[month] = _load_protocol_month(year=year, month=month)
 	return result
+
+
+def _load_protocol_month(year: int, month: int) -> ProtocolMonth:
+	""" Load protocol for the given month (lazily). """
+
+	days:List[int] = _list_protocol_days(year, month)
+	days_p:Dict[int, ProtocolDay] = _load_protocol_from_days(year, month, days)
+	return ProtocolMonth(year=year, month=month, days_p=days_p)
 
 
 def _load_protocol_from_days(year: int, month: int, days: List[int]) -> Dict[int, ProtocolDay]:
@@ -336,11 +395,11 @@ def _load_protocol_from_days(year: int, month: int, days: List[int]) -> Dict[int
 
 	result = {}
 	for day in days:
-		result[day] = _load_protocol_from(year, month, day)
+		result[day] = _load_protocol_day(year=year, month=month, day=day)
 	return result
 
 
-def _load_protocol_from(year: int, month: int, day: int) -> ProtocolDay:
+def _load_protocol_day(year: int, month: int, day: int) -> ProtocolDay:
 	""" Load protocol for the given day (lazily). """
 	return ProtocolDay(year=year, month=month, day=day)
 
@@ -377,6 +436,8 @@ def _get_path(day:int = None) -> str:
 
 def _get_path_for(year:int = None, month:int = None, day:int = None) -> str:
 	""" Return the file name of the protocol file containing the given day. """
+
+	_verify_date_arguments(year, month, day)
 
 	year_dir:str = str(year) if year is not None else ""
 	month_dir:str = str(month) if month is not None else ""
@@ -418,6 +479,8 @@ def _list_protocol_years() -> List[int]:
 def _list_protocol_months(year: int) -> List[int]:
 	""" Return a list of all months in the given year's directory. """
 
+	_verify_date_arguments(year)
+
 	year_dir = _get_path_for(year=year)
 	year_directory_contents:List[os.DirEntry] = list(os.scandir(year_dir))
 	return [
@@ -430,6 +493,8 @@ def _list_protocol_months(year: int) -> List[int]:
 def _list_protocol_days(year: int, month: int) -> List[int]:
 	""" Return a list of all days in the given month's directory. """
 
+	_verify_date_arguments(year, month)
+
 	month_dir = _get_path_for(year=year, month=month)
 	month_directory_contents:List[os.DirEntry] = list(os.scandir(month_dir))
 
@@ -439,3 +504,19 @@ def _list_protocol_days(year: int, month: int) -> List[int]:
 		if dir_entry.is_file() and match:
 			result.append(int(match.group(1)))
 	return result
+
+
+def _verify_date_arguments(year:Optional[int], month:Optional[int] = None, day:Optional[int] = None):
+	""" Ensure only the allowed combinations are set and all values are valid. """
+
+	if year is None and month is None and day is None:
+		return
+
+	if (year is None
+		or (month is None and day is not None)):
+		raise RuntimeError("Invalid combination of year, month and day")
+
+	month = month or 1
+	day = day or 1
+	# datetime verifies the validity of the given date
+	dt.datetime(year, month, day)
