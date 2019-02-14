@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+# encoding=utf-8
+
+""" The DAO for the work module. """
+
+import csv
+import datetime as dt
+from enum import Enum
+import hashlib
+import os
+import re
+import time
+from typing import List, Iterator, Tuple, Dict, Optional
+
+from dao import util
+from dao.consts import PROTOCOL_VERSION, TIME_FORMAT, INFO_FILE_PATTERN, YEAR_DIR_PATTERN, PROTOCOL_FILE_EXTENSION, DAY_FILE_PATTERN, INFO_FILE_NAME, RUN_FILE_NAME, MONTH_DIR_PATTERN
+from dao.container import ProtocolMeta, Protocol, ProtocolYear, ProtocolMonth, ProtocolDay
+
+
+class WorkDao(object):
+
+	# protocol_directory = os.path.expanduser("~/.work")
+	def __init__(self, protocol_directory:str):
+		self.protocol_directory = os.path.expanduser(protocol_directory)
+
+
+	### Interface ###
+
+
+	def start_run(self, start_time: dt.datetime) -> None:
+		""" Start a run at the given time. Raises on invalid operation. """
+
+		if os.path.lexists(self._get_run_file_path()):
+			raise IOError("File \"{}\" exists already! Could not create.".format(self._get_run_file_path()))
+
+		with open(self._get_run_file_path(), "w") as time_file:
+			time_file.write(start_time.strftime(TIME_FORMAT))
+
+
+	def stop_run(self, end_time: dt.datetime) -> None:
+		""" Stop a run at the given time. Raises on invalid operation. """
+
+		start_time = self.get_start_time()
+		if start_time is None:
+			raise RuntimeError("Tried to stop, but no run is active!")
+
+		self.add_protocol_entry(start_time, end_time)
+		os.remove(self._get_run_file_path())
+
+
+	def add_protocol_entry(self, start_time: dt.datetime, end_time: dt.datetime) -> None:
+		"""
+		Add the given elements to the end of the protocol file.
+		Checks validity of the info file and updates it after write.
+		"""
+
+		if end_time <= start_time:
+			raise ValueError("End time is not after start time!")
+
+		if start_time.date() != end_time.date():
+			raise ValueError("Start and end lie on different dates!")
+
+		if self.has_entry(start_time) or self.has_entry(end_time):
+			raise RuntimeError("Given time(s) overlap with existing protocol entry")
+
+		# Both start and end lie on the same day, so we can just use one date
+		their_date:dt.date = start_time.date()
+		file_path = self._get_protocol_file_path(date=their_date)
+
+		with open(file_path, "a") as protocol_file:
+			fmt = lambda d: d.strftime(TIME_FORMAT)
+			protocol_writer = csv.writer(protocol_file)
+			protocol_writer.writerow([fmt(start_time), fmt(end_time)])
+
+		# Update the edit time and hash
+		self.update_info_file()
+
+
+	def cancel_run(self) -> None:
+		""" Cancel any currently active run. """
+		os.remove(self._get_run_file_path())
+
+
+	def run_active(self) -> bool:
+		""" Convenience function to check if a run is active. """
+		return self.get_start_time() != None
+
+
+	def get_start_time(self) -> Optional[dt.datetime]:
+		"""
+		Try to retrieve the start time from the run file.
+
+		Returns: None if no run is active.
+		"""
+
+		if not os.path.lexists(self._get_run_file_path()):
+			return None
+
+		content = None
+		with open(self._get_run_file_path(), "r") as run_file:
+			content = run_file.read()
+
+		try:
+			return dt.datetime.strptime(content, TIME_FORMAT)
+		except ValueError:
+			raise IOError("Invalid run file! Please delete or fix. (Path: {})".format(self._get_run_file_path()))
+
+
+	def has_entry(self, given_time:dt.datetime) -> bool:
+		""" Check whether an existing entry overlaps the given time. """
+
+		given_date:dt.date = given_time.date()
+		protocol_day:ProtocolDay = self._load_protocol_day(year=given_date.year, month=given_date.month, day=given_date.day)
+
+		for start, end in protocol_day.get_entries():
+			if start <= given_time and end >= given_time:
+				return True
+
+		return False
+
+
+	def get_entries(self,
+		year:Optional[int] = None,
+		month:Optional[int] = None,
+		day:Optional[int] = None
+	) -> List[Tuple[dt.datetime, dt.datetime]]:
+		""" Load all currently stored entries (excluding a possible active run). """
+
+		util._verify_date_arguments(year=year, month=month, day=day)
+
+		if self.protocol_empty():
+			return []
+
+		entries_container:Optional[ProtocolMeta] = None
+
+		# Load all
+		if year is None:
+			entries_container = self._load_protocol()
+		# Only year given -> Load all months in the given year
+		elif month is None:
+			entries_container = self._load_protocol_year(year=year)
+		# Only year and month given -> Load all days in the given month
+		elif day is None:
+			entries_container = self._load_protocol_month(year=year, month=month)
+		# y, m, d given -> Load given day
+		else:
+			entries_container = self._load_protocol_day(year=year, month=month, day=day)
+
+		return entries_container.get_entries()
+
+
+	def protocol_empty(self) -> bool:
+		""" Fast check if the protocol is empty. """
+		return not self._list_protocol_years()
+
+
+	def ensure_protocol_integrity(self) -> None:
+		"""
+		Check all preconditions for valid file operations.
+		- Ensure a valid directory exists, otherwise create it.
+		- Check if a protocol exists and the corresponding info file matches it.
+		Raises if invalid directory structure or files are found.
+		"""
+
+		self._ensure_protocol_dir_exists()
+
+		years:List[int] = self._list_protocol_years()
+		protocol_folders_exist = bool(years)
+		protocol:Protocol = self._load_protocol()
+		protocols_exist = bool(protocol.get_entries())
+
+		if protocol_folders_exist and not protocols_exist:
+			raise IOError("Protocol folders exist, but they don't contain any protocols. Please clean up the workspace.")
+
+		protocol_info_exists = os.path.lexists(self._get_info_file_path())
+
+		# If no protocols and no info file exist, they can be created safely.
+		if not protocols_exist and not protocol_info_exists:
+			return
+
+		# If just one exists, something has gone wrong.
+		if protocols_exist ^ protocol_info_exists:
+			raise IOError("A required file is missing! (Either the protocol or the protocol info file does not exist.)")
+
+		info_file_content = None
+		info_file_split:List[str] = []
+		info_file_match = None
+		with open(self._get_info_file_path()) as info_file:
+			info_file_content = info_file.read()
+			info_file_split = info_file_content.split("/")
+			info_file_match = re.fullmatch(INFO_FILE_PATTERN, info_file_content)
+
+		if (not len(info_file_split) == 4 or not info_file_match):
+			raise IOError("Invalid info file at {}".format(self._get_info_file_path()))
+
+		# Version as expected?
+		parsed_version = int(info_file_match.group(1))
+		if parsed_version != PROTOCOL_VERSION:
+			raise IOError("Unexpected protocol version {}, expected {}".format(parsed_version, PROTOCOL_VERSION))
+
+		# Hash matches?
+		parsed_hash = info_file_match.group(3)
+		protocol_file_hash = self._get_protocol_hash()
+		if parsed_hash != protocol_file_hash:
+			raise IOError("The info file contains a hash that does not correspond to the actual protocol file.\n"
+				+ "Expected: {}".format(protocol_file_hash))
+
+
+	def update_info_file(self) -> None:
+		""" Update the info file with the current time and a new protocol file hash. """
+
+		content = "work-time-protocol/protocol-v{}/last-edit:{}/hash:{}\n".format(
+			PROTOCOL_VERSION,
+			dt.datetime.now().strftime(TIME_FORMAT),
+			self._get_protocol_hash()
+		)
+
+		with open(self._get_info_file_path(), "w") as info_file:
+			info_file.write(content)
+
+
+	### Protocol and info I/O ###
+
+
+	def _get_protocol_hash(self) -> str:
+		""" Return a has hex digest representing the protocol. """
+
+		content = ""
+		protocol:Protocol = self._load_protocol()
+		# Hash all entries
+		for entry in protocol.get_entries():
+			entry_strs = [x.strftime(TIME_FORMAT) for x in entry]
+			content += ",".join(entry_strs)
+
+		return hashlib.md5(content.encode("utf-8")).hexdigest()
+
+
+	### Protocol access (high level) ###
+
+
+	def _load_protocol(self) -> Protocol:
+		""" Load all ProtocolEntry objects (lazily). """
+
+		years:List[int] = self._list_protocol_years()
+		years_p:Dict[int, ProtocolYear] = self._load_protocol_from_years(years)
+		return Protocol(years_p=years_p, path=self.protocol_directory)
+
+
+	def _load_protocol_from_years(self, years: List[int]) -> Dict[int, ProtocolYear]:
+		""" Load ProtocolEntry objects for all given years (lazily). """
+
+		result = {}
+		for year in years:
+			result[year] = self._load_protocol_year(year=year)
+		return result
+
+
+	def _load_protocol_year(self, year: int) -> ProtocolYear:
+		""" Load protocol for the given year (lazily). """
+
+		months:List[int] = self._list_protocol_months(year)
+		months_p:Dict[int, ProtocolMonth] = self._load_protocol_from_months(year, months)
+		return ProtocolYear(year=year, months_p=months_p, path=self._get_path_for(year=year))
+
+
+	def _load_protocol_from_months(self, year: int, months: List[int]) -> Dict[int, ProtocolMonth]:
+		""" Load ProtocolEntry objects for all given months (lazily). """
+
+		result = {}
+		for month in months:
+			result[month] = self._load_protocol_month(year=year, month=month)
+		return result
+
+
+	def _load_protocol_month(self, year: int, month: int) -> ProtocolMonth:
+		""" Load protocol for the given month (lazily). """
+
+		days:List[int] = self._list_protocol_days(year, month)
+		days_p:Dict[int, ProtocolDay] = self._load_protocol_from_days(year, month, days)
+		return ProtocolMonth(year=year, month=month, days_p=days_p, path=self._get_path_for(year=year, month=month))
+
+
+	def _load_protocol_from_days(self, year: int, month: int, days: List[int]) -> Dict[int, ProtocolDay]:
+		""" Load protocol for the given days (lazily). """
+
+		result = {}
+		for day in days:
+			result[day] = self._load_protocol_day(year=year, month=month, day=day)
+		return result
+
+
+	def _load_protocol_day(self, year: int, month: int, day: int) -> ProtocolDay:
+		""" Load protocol for the given day (lazily). """
+		return ProtocolDay(year=year, month=month, day=day, path=self._get_path_for(year=year, month=month, day=day))
+
+
+	### File system I/O (low level) ###
+
+
+	def _ensure_protocol_dir_exists(self) -> None:
+		""" Ensure the protocol directory exists and create it if it doesn't. """
+
+		if not os.path.lexists(self.protocol_directory):
+			print("Initialized the directory {}".format(self.protocol_directory))
+		elif not os.path.isdir(self.protocol_directory):
+			raise IOError("Protocol directory path is taken by a file; please delete it.")
+
+		os.makedirs(self.protocol_directory, exist_ok=True)
+
+
+	def _get_protocol_file_path(self, date:dt.date) -> str:
+		"""
+		Return the protocol file path in the form of ".work/2019/12/20.wprot".
+		Ensures the directory exists.
+		"""
+		os.makedirs(self._get_path_for(year=date.year, month=date.month), exist_ok=True)
+		return self._get_path_for(year=date.year, month=date.month, day=date.day)
+
+
+	def _get_path_for(self, year:int = None, month:int = None, day:int = None) -> str:
+		""" Return the file name of the protocol file containing the given day. """
+
+		util._verify_date_arguments(year, month, day)
+
+		year_dir:str = str(year) if year is not None else ""
+		month_dir:str = str(month) if month is not None else ""
+		day_file:str = self._get_protocol_file_name(day) if day is not None else ""
+
+		return os.path.join(self.protocol_directory, year_dir, month_dir, day_file)
+
+
+	def _get_protocol_file_name(self, day: int) -> str:
+		""" Return the file name of the protocol file containing the given day. """
+		return "{}.{}".format(day, PROTOCOL_FILE_EXTENSION)
+
+
+	### Protocol access ###
+
+
+	def _list_protocol_years(self) -> List[int]:
+		""" Return a list of all years in the protocol directory. """
+
+		protocol_directory_contents:List[os.DirEntry] = list(os.scandir(self.protocol_directory))
+		return [
+			int(dir_entry.name)
+			for dir_entry in protocol_directory_contents
+			if dir_entry.is_dir() and re.fullmatch(YEAR_DIR_PATTERN, dir_entry.name)
+		]
+
+
+	def _list_protocol_months(self, year: int) -> List[int]:
+		""" Return a list of all months in the given year's directory. """
+
+		util._verify_date_arguments(year)
+
+		year_dir = self._get_path_for(year=year)
+		year_directory_contents:List[os.DirEntry] = list(os.scandir(year_dir))
+		return [
+			int(dir_entry.name)
+			for dir_entry in year_directory_contents
+			if dir_entry.is_dir() and re.fullmatch(MONTH_DIR_PATTERN, dir_entry.name)
+		]
+
+
+	def _list_protocol_days(self, year: int, month: int) -> List[int]:
+		""" Return a list of all days in the given month's directory. """
+
+		util._verify_date_arguments(year, month)
+
+		month_dir = self._get_path_for(year=year, month=month)
+		month_directory_contents:List[os.DirEntry] = list(os.scandir(month_dir))
+
+		result = []
+		for dir_entry in month_directory_contents:
+			match = re.fullmatch(DAY_FILE_PATTERN, dir_entry.name)
+			if dir_entry.is_file() and match:
+				result.append(int(match.group(1)))
+		return result
+
+
+	### Paths ###
+
+	def _get_info_file_path(self) -> str:
+		return os.path.join(self.protocol_directory, INFO_FILE_NAME)
+
+	def _get_run_file_path(self) -> str:
+		return os.path.join(self.protocol_directory, RUN_FILE_NAME)
