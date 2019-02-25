@@ -13,15 +13,23 @@ import time
 from typing import List, Iterator, Tuple, Dict, Optional
 
 from dao import util
-from dao.consts import PROTOCOL_VERSION, TIME_FORMAT, INFO_FILE_PATTERN, YEAR_DIR_PATTERN, PROTOCOL_FILE_EXTENSION, DAY_FILE_PATTERN, INFO_FILE_NAME, RUN_FILE_NAME, MONTH_DIR_PATTERN
-from dao.container import ProtocolMeta, Protocol, ProtocolYear, ProtocolMonth, ProtocolDay
+from dao.consts import (PROTOCOL_VERSION, TIME_FORMAT, INFO_FILE_PATTERN, YEAR_DIR_PATTERN, MONTH_DIR_PATTERN,
+	PROTOCOL_FILE_EXTENSION, DAY_FILE_PATTERN, INFO_FILE_NAME, RUN_FILE_NAME, PROTOCOL_DIRECTORY_NAME)
+from dao.container import ProtocolMeta, Protocol, ProtocolYear, ProtocolMonth, ProtocolDay, Record
 
 
 class WorkDao(object):
 
-	# protocol_directory = os.path.expanduser("~/.work")
-	def __init__(self, protocol_directory:str):
-		self.protocol_directory = os.path.expanduser(protocol_directory)
+	# protocol_directory = ~/.work"
+	# |- info.winf
+	# |- running.wtime
+	# |- protocol/
+	#    |- 2019/ ...
+	def __init__(self, work_directory:str):
+		self.work_directory = os.path.expanduser(work_directory)
+		self.info_file_path = os.path.join(self.work_directory, INFO_FILE_NAME)
+		self.run_file_path = os.path.join(self.work_directory, RUN_FILE_NAME)
+		self.protocol_directory = os.path.join(self.work_directory, PROTOCOL_DIRECTORY_NAME)
 
 
 	### Interface ###
@@ -30,10 +38,10 @@ class WorkDao(object):
 	def start_run(self, start_time: dt.datetime) -> None:
 		""" Start a run at the given time. Raises on invalid operation. """
 
-		if os.path.lexists(self._get_run_file_path()):
-			raise IOError("File \"{}\" exists already! Could not create.".format(self._get_run_file_path()))
+		if os.path.lexists(self.run_file_path):
+			raise IOError("File \"{}\" exists already! Could not create.".format(self.run_file_path))
 
-		with open(self._get_run_file_path(), "w") as time_file:
+		with open(self.run_file_path, "w") as time_file:
 			time_file.write(start_time.strftime(TIME_FORMAT))
 
 
@@ -45,7 +53,7 @@ class WorkDao(object):
 			raise RuntimeError("Tried to stop, but no run is active!")
 
 		self.add_protocol_entry(start_time, end_time)
-		os.remove(self._get_run_file_path())
+		os.remove(self.run_file_path)
 
 
 	def add_protocol_entry(self, start_time: dt.datetime, end_time: dt.datetime) -> None:
@@ -60,17 +68,17 @@ class WorkDao(object):
 		if start_time.date() != end_time.date():
 			raise ValueError("Start and end lie on different dates!")
 
-		if self.has_entry(start_time) or self.has_entry(end_time):
+		if self.has_entry(start_time=start_time, end_time=end_time):
 			raise RuntimeError("Given time(s) overlap with existing protocol entry")
 
 		# Both start and end lie on the same day, so we can just use one date
 		their_date:dt.date = start_time.date()
-		file_path = self._get_protocol_file_path(date=their_date)
 
-		with open(file_path, "a") as protocol_file:
-			fmt = lambda d: d.strftime(TIME_FORMAT)
-			protocol_writer = csv.writer(protocol_file)
-			protocol_writer.writerow([fmt(start_time), fmt(end_time)])
+		protocol_day:ProtocolDay = self._load_protocol_day(
+			year=their_date.year, month=their_date.month, day=their_date.day)
+
+		protocol_day.add_entry(start=start_time, end=end_time)
+		protocol_day.flush()
 
 		# Update the edit time and hash
 		self.update_info_file()
@@ -78,7 +86,7 @@ class WorkDao(object):
 
 	def cancel_run(self) -> None:
 		""" Cancel any currently active run. """
-		os.remove(self._get_run_file_path())
+		os.remove(self.run_file_path)
 
 
 	def run_active(self) -> bool:
@@ -93,40 +101,55 @@ class WorkDao(object):
 		Returns: None if no run is active.
 		"""
 
-		if not os.path.lexists(self._get_run_file_path()):
+		if not os.path.lexists(self.run_file_path):
 			return None
 
 		content = None
-		with open(self._get_run_file_path(), "r") as run_file:
+		with open(self.run_file_path, "r") as run_file:
 			content = run_file.read()
 
 		try:
 			return dt.datetime.strptime(content, TIME_FORMAT)
 		except ValueError:
-			raise IOError("Invalid run file! Please delete or fix. (Path: {})".format(self._get_run_file_path()))
+			raise IOError("Invalid run file! Please delete or fix. (Path: {})".format(self.run_file_path))
 
 
-	def has_entry(self, given_time:dt.datetime) -> bool:
+	def has_entry(self, start_time:dt.datetime, end_time:dt.datetime = None) -> bool:
 		""" Check whether an existing entry overlaps the given time. """
 
-		given_date:dt.date = given_time.date()
+		# Minimum run length: 15 minutes
+		end_time = end_time or start_time + dt.timedelta(minutes=15)
+
+		if start_time.date() != end_time.date():
+			raise ValueError("Start and end time not on the same day!")
+
+		given_date:dt.date = start_time.date()
 		protocol_day:ProtocolDay = self._load_protocol_day(year=given_date.year, month=given_date.month, day=given_date.day)
 
-		for start, end in protocol_day.get_entries():
-			if start <= given_time and end >= given_time:
+		for record in protocol_day.get_entries():
+			# "Touching" of entries (so start_time == existing_end or end_time == existing_start) is allowed
+			if start_time < record.end and end_time > record.start:
 				return True
 
 		return False
+
+
+	def get_entries_date(self, date:dt.date) -> List[Record]:
+		""" Convenience function to load all entries in a given day (see `get_entries()`). """
+		return self.get_entries(year=date.year, month=date.month, day=date.day)
 
 
 	def get_entries(self,
 		year:Optional[int] = None,
 		month:Optional[int] = None,
 		day:Optional[int] = None
-	) -> List[Tuple[dt.datetime, dt.datetime]]:
-		""" Load all currently stored entries (excluding a possible active run). """
+	) -> List[Record]:
+		"""
+		Load all currently stored entries (excluding a possible active run).
+		Entries are sorted and overlap-free.
+		"""
 
-		util._verify_date_arguments(year=year, month=month, day=day)
+		util.verify_date_arguments(year=year, month=month, day=day)
 
 		if self.protocol_empty():
 			return []
@@ -162,7 +185,7 @@ class WorkDao(object):
 		Raises if invalid directory structure or files are found.
 		"""
 
-		self._ensure_protocol_dir_exists()
+		self._ensure_work_dir_exists()
 
 		years:List[int] = self._list_protocol_years()
 		protocol_folders_exist = bool(years)
@@ -172,7 +195,7 @@ class WorkDao(object):
 		if protocol_folders_exist and not protocols_exist:
 			raise IOError("Protocol folders exist, but they don't contain any protocols. Please clean up the workspace.")
 
-		protocol_info_exists = os.path.lexists(self._get_info_file_path())
+		protocol_info_exists = os.path.lexists(self.info_file_path)
 
 		# If no protocols and no info file exist, they can be created safely.
 		if not protocols_exist and not protocol_info_exists:
@@ -185,13 +208,13 @@ class WorkDao(object):
 		info_file_content = None
 		info_file_split:List[str] = []
 		info_file_match = None
-		with open(self._get_info_file_path()) as info_file:
+		with open(self.info_file_path) as info_file:
 			info_file_content = info_file.read()
 			info_file_split = info_file_content.split("/")
 			info_file_match = re.fullmatch(INFO_FILE_PATTERN, info_file_content)
 
 		if (not len(info_file_split) == 4 or not info_file_match):
-			raise IOError("Invalid info file at {}".format(self._get_info_file_path()))
+			raise IOError("Invalid info file at {}".format(self.info_file_path))
 
 		# Version as expected?
 		parsed_version = int(info_file_match.group(1))
@@ -202,8 +225,7 @@ class WorkDao(object):
 		parsed_hash = info_file_match.group(3)
 		protocol_file_hash = self._get_protocol_hash()
 		if parsed_hash != protocol_file_hash:
-			raise IOError("The info file contains a hash that does not correspond to the actual protocol file.\n"
-				+ "Expected: {}".format(protocol_file_hash))
+			raise IOError("The info file contains a hash that does not correspond to the actual protocol file.")
 
 
 	def update_info_file(self) -> None:
@@ -215,11 +237,11 @@ class WorkDao(object):
 			self._get_protocol_hash()
 		)
 
-		with open(self._get_info_file_path(), "w") as info_file:
+		with open(self.info_file_path, "w") as info_file:
 			info_file.write(content)
 
 
-	### Protocol and info I/O ###
+	### File I/O ###
 
 
 	def _get_protocol_hash(self) -> str:
@@ -228,8 +250,8 @@ class WorkDao(object):
 		content = ""
 		protocol:Protocol = self._load_protocol()
 		# Hash all entries
-		for entry in protocol.get_entries():
-			entry_strs = [x.strftime(TIME_FORMAT) for x in entry]
+		for record in protocol.get_entries():
+			entry_strs = [x.strftime(TIME_FORMAT) for x in (record.start, record.end)]
 			content += ",".join(entry_strs)
 
 		return hashlib.md5(content.encode("utf-8")).hexdigest()
@@ -297,14 +319,16 @@ class WorkDao(object):
 	### File system I/O (low level) ###
 
 
-	def _ensure_protocol_dir_exists(self) -> None:
-		""" Ensure the protocol directory exists and create it if it doesn't. """
+	def _ensure_work_dir_exists(self) -> None:
+		""" Ensure the work and protocol directories exist and create it if it doesn't. """
 
-		if not os.path.lexists(self.protocol_directory):
-			print("Initialized the directory {}".format(self.protocol_directory))
-		elif not os.path.isdir(self.protocol_directory):
-			raise IOError("Protocol directory path is taken by a file; please delete it.")
+		for directory in [self.work_directory, self.protocol_directory]:
+			if not os.path.lexists(directory):
+				print("Initialized the directory {}".format(directory))
+			elif not os.path.isdir(directory):
+				raise IOError("Directory path {} is taken by a file; please delete it.".format(directory))
 
+		# Nested creation (creates all parent directories, too)
 		os.makedirs(self.protocol_directory, exist_ok=True)
 
 
@@ -313,14 +337,15 @@ class WorkDao(object):
 		Return the protocol file path in the form of ".work/2019/12/20.wprot".
 		Ensures the directory exists.
 		"""
-		os.makedirs(self._get_path_for(year=date.year, month=date.month), exist_ok=True)
-		return self._get_path_for(year=date.year, month=date.month, day=date.day)
+		path = self._get_path_for(year=date.year, month=date.month)
+		os.makedirs(path, exist_ok=True)
+		return path
 
 
 	def _get_path_for(self, year:int = None, month:int = None, day:int = None) -> str:
 		""" Return the file name of the protocol file containing the given day. """
 
-		util._verify_date_arguments(year, month, day)
+		util.verify_date_arguments(year, month, day)
 
 		year_dir:str = str(year) if year is not None else ""
 		month_dir:str = str(month) if month is not None else ""
@@ -351,7 +376,7 @@ class WorkDao(object):
 	def _list_protocol_months(self, year: int) -> List[int]:
 		""" Return a list of all months in the given year's directory. """
 
-		util._verify_date_arguments(year)
+		util.verify_date_arguments(year)
 
 		year_dir = self._get_path_for(year=year)
 		year_directory_contents:List[os.DirEntry] = list(os.scandir(year_dir))
@@ -365,7 +390,7 @@ class WorkDao(object):
 	def _list_protocol_days(self, year: int, month: int) -> List[int]:
 		""" Return a list of all days in the given month's directory. """
 
-		util._verify_date_arguments(year, month)
+		util.verify_date_arguments(year, month)
 
 		month_dir = self._get_path_for(year=year, month=month)
 		month_directory_contents:List[os.DirEntry] = list(os.scandir(month_dir))
@@ -376,12 +401,3 @@ class WorkDao(object):
 			if dir_entry.is_file() and match:
 				result.append(int(match.group(1)))
 		return result
-
-
-	### Paths ###
-
-	def _get_info_file_path(self) -> str:
-		return os.path.join(self.protocol_directory, INFO_FILE_NAME)
-
-	def _get_run_file_path(self) -> str:
-		return os.path.join(self.protocol_directory, RUN_FILE_NAME)

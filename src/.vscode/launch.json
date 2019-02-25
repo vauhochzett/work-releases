@@ -11,7 +11,7 @@
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
-			"args": ["-d", "start"]
+			"args": ["-d", "start", "now"]
 		},
 		{
 			"name": "stop work",
@@ -19,7 +19,7 @@
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
-			"args": ["-d", "stop"]
+			"args": ["-d", "stop", "now"]
 		},
 		{
 			"name": "work status",

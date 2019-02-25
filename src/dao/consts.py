@@ -3,15 +3,21 @@
 
 """ Shared constants """
 
+import os
+
 
 PROTOCOL_VERSION = 2
 
-# Paths
+# Paths – work directory
+PROTOCOL_DIRECTORY_NAME = "protocol"
 PROTOCOL_FILE_EXTENSION = "wprot"
 INFO_FILE_NAME = "info.winf"
 RUN_FILE_NAME = "running.wtime"
+# Configuration – user folder
+RC_FILE_PATH = os.path.expanduser("~/.workrc")
 
 # Formats
+DATE_FORMAT = "%Y-%m-%d"
 TIME_FORMAT = "%Y-%m-%d %H:%M"
 
 # Patterns
