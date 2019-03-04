@@ -12,10 +12,10 @@ import re
 import time
 from typing import List, Iterator, Tuple, Dict, Optional
 
-from dao import util
-from dao.consts import (PROTOCOL_VERSION, TIME_FORMAT, INFO_FILE_PATTERN, YEAR_DIR_PATTERN, MONTH_DIR_PATTERN,
+from components import util
+from components.consts import (PROTOCOL_VERSION, TIME_FORMAT, INFO_FILE_PATTERN, YEAR_DIR_PATTERN, MONTH_DIR_PATTERN,
 	PROTOCOL_FILE_EXTENSION, DAY_FILE_PATTERN, INFO_FILE_NAME, RUN_FILE_NAME, PROTOCOL_DIRECTORY_NAME)
-from dao.container import ProtocolMeta, Protocol, ProtocolYear, ProtocolMonth, ProtocolDay, Record
+from components.container import ProtocolMeta, Protocol, ProtocolYear, ProtocolMonth, ProtocolDay, Record
 
 
 class WorkDao(object):
@@ -77,7 +77,7 @@ class WorkDao(object):
 		protocol_day:ProtocolDay = self._load_protocol_day(
 			year=their_date.year, month=their_date.month, day=their_date.day)
 
-		protocol_day.add_entry(start=start_time, end=end_time)
+		protocol_day.add(Record(start=start_time, end=end_time))
 		protocol_day.flush()
 
 		# Update the edit time and hash
@@ -170,6 +170,11 @@ class WorkDao(object):
 			entries_container = self._load_protocol_day(year=year, month=month, day=day)
 
 		return entries_container.get_entries()
+
+
+	def get_container(self, date:dt.date) -> ProtocolMeta:
+		""" Load a ProtocolMeta interface to the entries. """
+		return self._load_protocol_day(year=date.year, month=date.month, day=date.day)
 
 
 	def protocol_empty(self) -> bool:
@@ -348,7 +353,7 @@ class WorkDao(object):
 		util.verify_date_arguments(year, month, day)
 
 		year_dir:str = str(year) if year is not None else ""
-		month_dir:str = str(month) if month is not None else ""
+		month_dir:str = "{:0>2}".format(month) if month is not None else ""
 		day_file:str = self._get_protocol_file_name(day) if day is not None else ""
 
 		return os.path.join(self.protocol_directory, year_dir, month_dir, day_file)
@@ -356,7 +361,7 @@ class WorkDao(object):
 
 	def _get_protocol_file_name(self, day: int) -> str:
 		""" Return the file name of the protocol file containing the given day. """
-		return "{}.{}".format(day, PROTOCOL_FILE_EXTENSION)
+		return "{:0>2}.{}".format(day, PROTOCOL_FILE_EXTENSION)
 
 
 	### Protocol access ###

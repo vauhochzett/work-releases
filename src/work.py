@@ -18,34 +18,33 @@ import time
 
 from typing import Dict, List, Optional, Tuple
 
-from dao import util
-from dao.container import Record
-from dao.work_dao import WorkDao
-from dao.rc_dao import RC
+from components import util
+from components.consts import DIRECTORY, DIRECTORY_DEBUG
+from components.container import Record, ProtocolMeta
+from components.work_dao import WorkDao
+from components.rc_dao import RC
 
 
-VERSION = 0.60
+VERSION = 0.70
 NAME = "work"
 
-# Directories
-PREFIX = "~/.local/share"
-DIRECTORY = os.path.join(PREFIX, "work")
-DIRECTORY_DEBUG = os.path.join(PREFIX, "debug", "work")
-
 # Formats
-TIME_FORMAT_READABLE = "%H:%M"
-DATE_FORMAT_READABLE = "%A, %d.%m.%Y"
-TIME_FORMAT_READABLE_FULL = TIME_FORMAT_READABLE + " on " + DATE_FORMAT_READABLE
+TIME_FORMAT = "%H:%M"
+DATE_FORMAT = "%d.%m.%Y"
+DATE_FORMAT_FULL = "%A, " + DATE_FORMAT
 
 # Commands
-START_NAMES =  ["start",  "1"]
-STOP_NAMES =   ["stop",   "0"]
-CANCEL_NAMES = ["cancel", "c"]
-PAUSE_NAMES =  ["pause",  "p"]
-ADD_NAMES =    ["add",    "a"]
+START_NAME =    "start"
+STOP_NAME =     "stop"
+CANCEL_NAME =   "cancel"
+RESTART_NAME =  "restart"
+PAUSE_NAME =    "pause"
+ADD_NAME =      "add"
 STATUS_NAMES = ["status", "s"]
-HOURS_NAMES =  ["hours",  "h"]
-LIST_NAMES =   ["list", "ls", "l"]
+HOURS_NAMES =  ["hours", "h"]
+LIST_NAMES =   ["list",   "ls"]
+EDIT_NAMES =   ["edit",   "e"]
+REMOVE_NAMES = ["remove", "rm"]
 
 REHASH_NAME =   "rehash"
 SEE_NAME    =   "see"
@@ -66,24 +65,36 @@ class Work(object):
 		self.configuration:RC = None
 
 
+	def _reinit(self, base_dir:str, load_rc:bool) -> None:
+		""" Connect the DAO and load the RC """
+
+		# Connect the DAO
+		self.dao = WorkDao(base_dir)
+
+		# Load configuration
+		if load_rc:
+			self.configuration = RC.load_rc()
+			self.verify_configuration()
+
+
 	def main(self) -> None:
 		parser = argparse.ArgumentParser(prog=NAME)
 		parser.add_argument("--version", "-v", action="version", version="%(prog)s " + str(VERSION))
-		parser.add_argument("--debug", "-d", action="store_true")
-		parser.add_argument("--dry-run", "-y", action="store_true", dest="dry_run")
+		parser.add_argument("--debug", "-d", action="store_true", help="Use a debug directory")
+		parser.add_argument("--dry-run", "-y", action="store_true", help="Only print output")
 
 		modes = parser.add_subparsers(title="modes", dest="mode")
 
 		# Shared help texts
 		date_help_text = "Either a date (such as \"12.\", \"1.1.\" or \"5.09.19\"), or either \"today\" or \"yesterday\"."
-		time_help_text = "Either a time (such as \"1:20\" / \"12:1\") or \"now\" for now (rounded)."
+		time_help_text = "Either a time (such as \"1:20\" or \"12:1\") or \"now\" for the current time (rounded)."
 
 		# SINGLE TIME modes
 
-		start_mode = modes.add_parser(START_NAMES[0], aliases=START_NAMES, help="Start the protocol")
+		start_mode = modes.add_parser(START_NAME, help="Start the protocol")
 		start_mode.set_defaults(func=self.start)
 
-		stop_mode = modes.add_parser(STOP_NAMES[0], aliases=STOP_NAMES, help="Stop the protocol")
+		stop_mode = modes.add_parser(STOP_NAME, help="Stop the protocol")
 		stop_mode.set_defaults(func=self.stop)
 
 		# start / stop have a single time argument
@@ -92,11 +103,11 @@ class Work(object):
 
 		# DOUBLE TIME modes
 
-		add_mode = modes.add_parser(ADD_NAMES[0], aliases=ADD_NAMES, help="Add a protocol entry")
+		add_mode = modes.add_parser(ADD_NAME, help="Add a protocol entry")
 		add_mode.set_defaults(func=self.add)
-		add_mode.add_argument("--on", "-o", dest="date", metavar="DATE", help=date_help_text)
+		add_mode.add_argument("--date", "-d", metavar="DATE", help=date_help_text)
 
-		pause_mode = modes.add_parser(PAUSE_NAMES[0], aliases=PAUSE_NAMES, help="Conveniently add a pause.")
+		pause_mode = modes.add_parser(PAUSE_NAME, help="Conveniently add a pause.")
 		pause_mode.set_defaults(func=self.pause)
 
 		# add / pause have two time arguments
@@ -106,31 +117,52 @@ class Work(object):
 
 		# STATE dependent modes
 
-		cancel_mode = modes.add_parser(CANCEL_NAMES[0], aliases=CANCEL_NAMES, help="Cancel the current run")
+		cancel_mode = modes.add_parser(CANCEL_NAME, help="Cancel the current run")
 		cancel_mode.set_defaults(func=self.cancel)
 
-		status_mode = modes.add_parser(STATUS_NAMES[0], aliases=STATUS_NAMES, help="Print the current status")
+		restart_mode = modes.add_parser(RESTART_NAME, help="Restart the last run today")
+		restart_mode.set_defaults(func=self.restart)
+
+		status_mode = modes.add_parser(STATUS_NAMES[0], aliases=STATUS_NAMES[1:], help="Print the current status")
 		status_mode.set_defaults(func=self.status)
 		status_mode.add_argument("--oneline", "-o", action="store_true", help="Print status in one line.")
 
-		hours_mode = modes.add_parser(HOURS_NAMES[0], aliases=HOURS_NAMES, help="Print the hours worked")
+		hours_mode = modes.add_parser(HOURS_NAMES[0], aliases=HOURS_NAMES[1:], help="Calculate hours worked")
 		hours_mode.set_defaults(func=self.hours)
+		hours_mode.add_argument("--workday", "-d", action="store_true", dest="h_workday",
+			help="Also show the end time of a complete workday with respect to the week balance.")
+		hours_mode.add_argument("--balance", "-b", action="store_true", dest="h_balance",
+			help="Also show the current week balance, including all hours worked today.")
 		hours_mode.add_argument("--until", "-u", metavar="TIME", dest="h_until",
 			help="Also show the hours that will have been worked at the given time.")
 		hours_target = hours_mode.add_mutually_exclusive_group()
 		target_arg_help_text_stub = "Also show the end time for "
-		hours_target.add_argument("--target", "-t", dest="h_target", type=int,
-			help=target_arg_help_text_stub + "a work day of the specified length")
+		hours_target.add_argument("--target", "-t", dest="h_target", type=float,
+			help="Default. " + target_arg_help_text_stub + "a workday of the specified length")
 		hours_target.add_argument("--eight", "-8", action="store_const", dest="h_target", const=8,
 			help=target_arg_help_text_stub + "an 8 hour day (equivalent to --target 8).")
 
 		# PROTOCOL interaction modes
 
-		list_mode = modes.add_parser(LIST_NAMES[0], aliases=LIST_NAMES, help="List protocol entries")
+		list_mode = modes.add_parser(LIST_NAMES[0], aliases=LIST_NAMES[1:], help="List protocol entries")
 		list_mode.set_defaults(func=self.list_entries)
 		list_mode_modes = list_mode.add_mutually_exclusive_group()
-		list_mode_modes.add_argument("--date", "-d", metavar="DATE", help="Default. " + date_help_text)
+		list_mode_modes.add_argument("--date", "-t", metavar="DATE", help="Default: Today. " + date_help_text)
+		list_mode_modes.add_argument("--day", "-d", metavar="DAY",
+			help="A weekday (full or abbreviated), such as \"Mon\", \"su\" or \"wednesday\".")
+		list_mode_modes.add_argument("--period", "-p", metavar="DATE", nargs=2, help="List a specified period.")
 		list_mode_modes.add_argument("--week", "-w", action="store_true", help="List the current week.")
+		list_mode_modes.add_argument("--month", "-m", action="store_true", help="List the current month.")
+		list_mode.add_argument("--list-empty", "-e", action="store_true", help="Include empty days.")
+
+		edit_mode = modes.add_parser(EDIT_NAMES[0], aliases=EDIT_NAMES[1:], help="Edit the protocol")
+		edit_mode.set_defaults(func=self.edit)
+
+		remove_mode = modes.add_parser(REMOVE_NAMES[0], aliases=REMOVE_NAMES[1:], help="Remove records from the protocol")
+		remove_mode.set_defaults(func=self.remove)
+
+		for manipulation_mode in [edit_mode, remove_mode]:
+			manipulation_mode.add_argument("--date", "-d", metavar="DATE", help=date_help_text)
 
 		# MAINTENANCE modes
 
@@ -139,7 +171,7 @@ class Work(object):
 
 		see_mode = modes.add_parser(SEE_NAME, help="See protocol info")
 		see_mode.set_defaults(func=self.see)
-		see_mode.add_argument("s_target", choices=["dir"], help="What to see")
+		see_mode.add_argument("s_target", choices=["dir", "holidays"], help="What to see")
 
 		rc_mode = modes.add_parser(RC_NAME, help="Interface to the runtime configuration file")
 		rc_mode.set_defaults(func=self.rc)
@@ -160,16 +192,10 @@ class Work(object):
 			print(">>> Dry run: Only output <<<")
 
 		try:
-			# Connect DAO
-			work_dir = DIRECTORY
-			if args.debug:
-				work_dir = DIRECTORY_DEBUG
-			self.dao = WorkDao(work_dir)
-
-			if args.mode != RC_NAME:
-				# Load configuration
-				self.configuration = RC.load_rc()
-				self.verify_configuration()
+			# Connect DAO with normal or debug dir and, if not in RC mode, load RC file
+			base_dir = DIRECTORY if not args.debug else DIRECTORY_DEBUG
+			load_rc = args.mode != RC_NAME
+			self._reinit(base_dir=base_dir, load_rc=load_rc)
 
 			# Only verify the protocol and state for non-maintenance modes
 			if args.mode not in MAINTENANCE_NAMES:
@@ -404,7 +430,33 @@ class Work(object):
 
 	def get_rounding_mode(self, args) -> RoundingMode:
 		""" Evaluate the args to find the required rounding mode. """
-		return RoundingMode.DOWN if args.mode in START_NAMES else RoundingMode.UP
+		if args.mode == START_NAME:
+			return RoundingMode.DOWN
+		elif args.mode == STOP_NAME:
+			return RoundingMode.UP
+		else:
+			return RoundingMode.NONE
+
+
+	def resolve_day_argument(self, argument:str) -> dt.date:
+		days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+		match:Tuple[int, float] = (0, 0.0)
+		argument = argument.lower()
+		for day_name in days:
+			# Full match
+			if argument == day_name:
+				match = (days.index(day_name), 1.0)
+				break
+			# Partial match, e. g. "mon" for "monday" -> 50 %
+			elif day_name.startswith(argument):
+				new_match = len(day_name) / len(argument)
+				if new_match > match[1]:
+					match = (days.index(day_name), new_match)
+		if match[1] == 0.0:
+			raise ValueError("Given argument does not match anything")
+
+		day_index = match[0]
+		return self._containing_week(dt.date.today())[day_index]
 
 
 	### Modes ###
@@ -456,22 +508,7 @@ class Work(object):
 		if start_time is None:
 			raise InvalidOperationWarning.cant("stop protocol", "no run is currently active")
 
-		if end_time < start_time:
-			raise InvalidOperationWarning.cant(
-				"stop protocol", "requested end time is before the start time {}".format(
-					self._readable_dt(start_time)))
-
-		if end_time.date() != dt.date.today():
-			raise InvalidOperationWarning.cant("stop protocol", "the end time needs to be today")
-
-		if end_time.date() != start_time.date():
-			raise InvalidOperationWarning.cant("stop protocol", "dates of start and end time differ!\n"
-				+ "Start date:          {}\n".format(start_time.strftime("%d.%m.%Y"))
-				+ "Requested stop date: {}".format(end_time.strftime("%d.%m.%Y"))
-			)
-
-		if self.dao.has_entry(start_time=start_time, end_time=end_time):
-			raise InvalidOperationWarning.cant("stop protocol", "an existing protocol entry overlaps with the specified time")
+		self._can_i_add_this(start_time=start_time, end_time=end_time, operation="stop protocol")
 
 		if end_time == start_time:
 			self.dao.cancel_run()
@@ -495,16 +532,40 @@ class Work(object):
 		baseline_date:dt.date = self.get_date(args)
 		start_time, end_time = self.get_time_from_and_to(args, baseline_date)
 
-		if self.dao.has_entry(start_time=start_time, end_time=end_time):
-			raise InvalidOperationWarning.cant("add entry", "an existing protocol entry overlaps with the specified time")
+		self._can_i_add_this(start_time=start_time, end_time=end_time, operation="add entry")
+
+		if end_time == start_time:
+			print("End time is identical to start time – done nothing.")
+			return
 
 		if not args.dry_run:
 			self.dao.add_protocol_entry(start_time=start_time, end_time=end_time)
 
-		print("Added a protocol entry from {} to {}".format(
-			self._readable_dt(start_time),
-			self._readable_dt(end_time)
+		# Expectation: Start and end lie on the same day
+		print("Added a protocol entry from {} to {} {}".format(
+			start_time.strftime(TIME_FORMAT),
+			end_time.strftime(TIME_FORMAT),
+			self._readable_d(start_time.date())
 		))
+
+
+	def _can_i_add_this(self, start_time:dt.datetime, end_time:dt.datetime, operation:str) -> None:
+		""" Shared checks for valid start and end time of a run. """
+
+		if end_time.date() != start_time.date():
+			raise InvalidOperationWarning.cant(operation,
+				"dates of start and end time differ\n"
+				+ "Start date:          {}\n".format(start_time.strftime("%d.%m.%Y"))
+				+ "Requested stop date: {}".format(end_time.strftime("%d.%m.%Y"))
+			)
+
+		if end_time < start_time:
+			raise InvalidOperationWarning.cant(operation,
+				"requested end time is before the start time {}".format(self._readable_dt(start_time)))
+
+		if self.dao.has_entry(start_time=start_time, end_time=end_time):
+			raise InvalidOperationWarning.cant(operation,
+				"an existing protocol entry overlaps with the specified time")
 
 
 	# pause #
@@ -547,6 +608,29 @@ class Work(object):
 			print("Run cancelled")
 
 
+	# restart #
+
+	def restart(self, args) -> None:
+		""" Restarts the last run. """
+		
+		if self.dao.run_active():
+			raise InvalidOperationWarning.cant("restart run", "a run is currently active")
+
+		protocol:ProtocolMeta = self.dao.get_container(dt.date.today())
+		records_today:List[Record] = protocol.get_entries()
+
+		if not records_today:
+			raise InvalidOperationWarning.cant("restart run", "no records stored for today")
+
+		last_today:Record = records_today[-1]
+		if not args.dry_run:
+			protocol.remove(record=last_today)
+			self.dao.update_info_file()
+
+		print("Protocol entry {} removed. Restarting...".format(last_today.strf(TIME_FORMAT)))
+		self._start(start_time=last_today.start, dry_run=args.dry_run)
+
+
 	# status #
 
 	def status(self, args) -> None:
@@ -554,14 +638,13 @@ class Work(object):
 
 		today:dt.date = dt.date.today()
 		active_start:Optional[dt.datetime] = self.dao.get_start_time()
-		minutes_protocol = self._minutes_logged_on(requested_date=today)
+		minutes_protocol, minutes_active_run = self._total_minutes_worked_today()
 
 		output:str
 
 		if active_start is None:
 			output = "Inactive"
 		else:
-			minutes_active_run:float = self._minutes_active_run()
 			output = Color.color("Active", Color.BLUE) + " since {} ({})".format(
 				self._readable_dt(active_start),
 				self._timedelta_str(minutes_active_run)
@@ -571,67 +654,74 @@ class Work(object):
 			print(output)
 			return
 
-		new_section = lambda s: "\n\n{}:".format(s)
-		section_content = lambda s: "\n\t{}".format(s)
-
-		# What protocol entries are stored today?
-		output += new_section("Protocol today")
-
+		total_minutes_worked = minutes_protocol + minutes_active_run
+		output += "\n> " + self._timedelta_str(total_minutes_worked) + " worked until now – "
 		if minutes_protocol > 0:
-			entries_today:List[Record] = self.dao.get_entries_date(today)
-			output += section_content("{} entries with a total of {} on record".format(
-				len(entries_today), self._timedelta_str(self._minutes_worked(entries_today))))
+			num:int = len(self.dao.get_entries_date(today))
+			output += "{} {} on record".format(num, "entry" if num == 1 else "entries")
 		else:
-			output += section_content("Nothing on record")
+			output += "nothing on record"
 
-		# How many hours are we behind this week?
-		output += new_section("Week balance")
+		new_section = lambda s: "\n\n{}:".format(s)
+		new_section_line = lambda: "\n\t"
 
-		# Delta until (including) yesterday
-		full_delta:float = self._minute_balance_up_to(today)
-		minutes_expected_today:float = self._minutes_per_day()[today.weekday()]
+		# How many hours are we expected to work?
+		output += new_section("Workday status")
 
-		# A negative delta represents overtime
-		if full_delta == 0:
-			output += section_content("On time")
+		# Delta until (including) yesterday – a negative delta represents overtime
+		delta_yesterday:float = self._minute_balance_up_to(day=today)
+		minutes_expected:float = self._minutes_per_day(day=today)
+
+		minutes_to_work:float = minutes_expected + delta_yesterday
+
+		minutes_left_today:float = minutes_to_work - total_minutes_worked
+		minutes_left_delta_str:str = self._timedelta_str(abs(minutes_left_today))
+
+		output += new_section_line()
+
+		if minutes_left_today <= 0:
+			done_msg = "Done"
+			if minutes_left_today < 0:
+				done_msg += " (" + minutes_left_delta_str + " over)"
+			output += Color.color(done_msg, Color.GREEN)
 		else:
-			output += section_content("Currently ")
-			if full_delta > 0:
-				output += Color.color(self._timedelta_str(full_delta) + " behind", Color.ORANGE)
+			output += "{} left (until {})".format(
+				minutes_left_delta_str,
+				(dt.datetime.now() + dt.timedelta(minutes=minutes_left_today)).strftime(TIME_FORMAT)
+			)
+
+			output += new_section_line() + "Week balance: "
+			if delta_yesterday == 0:
+				output += Color.color("On time", Color.GREEN)
 			else:
 				# _timedelta_str() only allows positive arguments
-				full_delta = abs(full_delta)
-				output += Color.color(self._timedelta_str(full_delta) + " ahead", Color.GREEN)
+				time_str:str = self._timedelta_str(abs(delta_yesterday))
+				if delta_yesterday > 0:
+					output += Color.color(time_str + " undertime", Color.ORANGE)
+				elif delta_yesterday < 0:
+					output += Color.color(time_str + " overtime", Color.GREEN)
 
-			output += (" – work {} today to get back to +/- 0.".format(
-				self._timedelta_str(minutes_expected_today + full_delta)))
+		if minutes_expected != 8.0 * 60:
+			output += new_section_line()
+			output += "Note: Reduced hour day (" + self._timedelta_str(minutes_expected) + ")"
 
 		print(output)
 
 
 	# hours #
 
-	def hours(self, args) -> None:
-		""" Print the hours worked. """
+	def hours(self, args):
+		""" Print the hours worked until a specified time or related things. """
 
 		today:dt.date = dt.date.today()
-		run_active = self.dao.run_active()
+		minutes_logged, minutes_active_run = self._total_minutes_worked_today()
+		total_minutes_worked = sum([minutes_logged, minutes_active_run])
+		new_section = lambda: "\n> "
 
-		minutes_protocol = self._minutes_logged_on(requested_date=today)
-		minutes_active_run:float = 0.0
-		if run_active:
-			minutes_active_run = self._minutes_active_run()
-		total_minutes = minutes_protocol + minutes_active_run
+		output:str = "{} on record, {} active run".format(
+			self._timedelta_str(minutes_logged), self._timedelta_str(minutes_active_run))
 
-		message = "{} {} (".format(self._timedelta_str(total_minutes), self._readable_d(today))
-
-		if run_active:
-			message += "{} on record + {} current run)".format(
-				self._timedelta_str(minutes_protocol), self._timedelta_str(minutes_active_run))
-		else:
-			message += "no run active)"
-
-		sub_mode_prefix = lambda x: "\n  [{}] ".format(x)
+		# Optional modes
 
 		if args.h_until:
 			target:dt.datetime = self.resolve_time_argument(
@@ -646,25 +736,37 @@ class Work(object):
 					"The target time supplied to --until needs to be after the (prospective) start time {}.".format(
 						self._readable_dt(prospective_start)))
 
-			message += (sub_mode_prefix("Until")
-				+ self._get_hours_worked_until_msg(worked_minutes=total_minutes, target=target))
+			output += new_section()
+			output += self._get_hours_worked_until_msg(worked_minutes=total_minutes_worked, target_time=target)
 
-		# Only continue if args.h_target is not None and not 0
+		# Only continue if args.h_target is set and not 0
 		if args.h_target:
-			message += (sub_mode_prefix("Target")
-				+ self._get_target_status_msg(worked_minutes=total_minutes, target_hours=args.h_target))
+			if args.h_target <= 0:
+				raise InvalidOperationWarning("Invalid value supplied to --target; can only work positive hours.")
 
-		print(message)
+			output += new_section()
+			output += self._get_target_status_msg(worked_minutes=total_minutes_worked, target_hours=args.h_target)
+
+		# Calculate the remaining hours for a full workday (respecting the week balance)
+		if args.h_workday:
+			output += new_section()
+			output += self._get_workday_end_time_msg(worked_minutes=total_minutes_worked)
+
+		if args.h_balance:
+			output += new_section()
+			output += self._get_day_balance_msg(worked_minutes=total_minutes_worked)
+
+		print(output)
 
 
-	def _get_hours_worked_until_msg(self, worked_minutes:float, target:dt.datetime) -> str:
+	def _get_hours_worked_until_msg(self, worked_minutes:float, target_time:dt.datetime) -> str:
 		""" Compute and stringify the worked hours at a given target time. """
 
-		minutes_from_now:float = (target - self._dt_now_stripped()) / dt.timedelta(minutes=1)
+		minutes_from_now:float = (target_time - self._dt_now_stripped()) / dt.timedelta(minutes=1)
 		total_minutes:float = worked_minutes + minutes_from_now
 
 		return "At target time {} you will have worked {}.".format(
-			target.strftime(TIME_FORMAT_READABLE), self._timedelta_str(minutes=total_minutes))
+			target_time.strftime(TIME_FORMAT), self._timedelta_str(minutes=total_minutes))
 
 
 	def _get_target_status_msg(self, worked_minutes:float, target_hours:float) -> str:
@@ -676,7 +778,7 @@ class Work(object):
 		if delta_minutes <= 0:
 			return "Target of {} hours {}!".format(target_hours, Color.color("achieved", Color.GREEN))
 
-		prospective_end:dt.datetime = self._dt_now_stripped() + dt.timedelta(minutes = delta_minutes)
+		prospective_end:dt.datetime = self._dt_now_stripped() + dt.timedelta(minutes=delta_minutes)
 
 		message = "Work "
 		if not self.dao.run_active():
@@ -686,61 +788,249 @@ class Work(object):
 		return message
 
 
+	def _get_workday_end_time_msg(self, worked_minutes:float) -> str:
+		""" Compute and stringify the end time for a full workday, respecting the current week balance. """
+
+		minutes_today:float = self._minutes_per_day(day=dt.date.today())
+		minute_balance_up_to_today:float = self._minute_balance_up_to(day=dt.date.today())
+		minutes_to_work:float = minutes_today + minute_balance_up_to_today
+		remaining_minutes:float = minutes_to_work - worked_minutes
+		end_time:dt.datetime = self._dt_now_stripped() + dt.timedelta(minutes=remaining_minutes)
+
+		message = "Work until {} ".format(end_time.strftime("%H:%M"))
+
+		timedelta_str:str = self._timedelta_str(abs(minute_balance_up_to_today))
+		if minute_balance_up_to_today < 0:
+			message += "to clear your overtime of " + timedelta_str + "."
+		elif minute_balance_up_to_today > 0:
+			message += "to recover from your undertime of " + timedelta_str + "."
+		else:
+			message += "for a full workday."
+
+		return message
+
+
+	def _get_day_balance_msg(self, worked_minutes:float) -> str:
+		""" Compute and stringify the week balance including the current workday, taking into account all worked hours. """
+
+		minutes_to_work:float = self._minutes_per_day(day=dt.date.today()) + self._minute_balance_up_to(day=dt.date.today())
+		remaining_minutes:float = minutes_to_work - worked_minutes
+
+		message = "Current balance: "
+		timedelta_str:str = self._timedelta_str(abs(remaining_minutes))
+
+		if remaining_minutes < 0:
+			message += timedelta_str + " overtime"
+		elif remaining_minutes > 0:
+			message += timedelta_str + " remaining"
+		else:
+			message += "+/- 0"
+
+		return message
+
+
 	# list #
 
 	def list_entries(self, args) -> None:
 		""" List protocol entries. """
 
-		output:List[str] = []
+		selected_days:List[dt.date]
 
-		if args.week:
-			week:List[dt.date] = self._containing_week(day=dt.date.today())
-			total_number_of_entries:int = 0
-			total_minutes_worked:float = 0.0
-			for day in week:
-				entries, number_of_entries = self._list_day(day=day)
-				total_number_of_entries += number_of_entries
-				output.extend(entries)
-				output.append("")
-				total_minutes_worked += self._minutes_logged_on(day)
-
-			# Add week summary
-			output.append(Color.bold("Week: {} entries, {} worked".format(
-				total_number_of_entries, self._timedelta_str(total_minutes_worked))))
+		if args.period:
+			period_start, period_end = [self.resolve_date_argument(x) for x in args.period]
+			selected_days = self._get_period(period_start=period_start, period_end=period_end)
+		elif args.month:
+			selected_days = self._containing_month(day=dt.date.today())
+		elif args.week:
+			selected_days = self._containing_week(day=dt.date.today())
+		elif args.day:
+			try:
+				day_day = self.resolve_day_argument(argument=args.day)
+			except ValueError:
+				raise InvalidOperationWarning.cant("list day", "given input " + args.day + " does not match anything")
+			selected_days = [day_day]
 		# Default: args.date
 		else:
-			list_day:dt.date = self.get_date(args)
-			output, _ = self._list_day(day=list_day)
+			date_day:dt.date = self.get_date(args)
+			selected_days = [date_day]
+
+		self._list(days=selected_days, list_empty=args.list_empty)
+
+
+	def _list(self, days:List[dt.date], list_empty:bool) -> None:
+		""" Print the given list of dates. For more than one date: Print a summary. """
+
+		if not days:
+			raise ValueError("At least one element is required")
+
+		output:List[str] = []
+
+		total_number_of_records:int = 0
+		total_minutes_worked:float = 0.0
+		for day in days:
+			output_lines, number_of_records = self._evaluate_day(day=day)
+			if number_of_records == 0 and not list_empty:
+				continue
+
+			total_number_of_records += number_of_records
+			output.extend(output_lines)
+			output.append("")
+			total_minutes_worked += self._minutes_logged_on(day)
+
+		# Add info if no result (when omitting empty records)
+		if not output:
+			output.append("No records found")
+		# Add summary if more than one element
+		elif len(days) > 1:
+			output.append(Color.bold("Total: {} records, {} worked".format(
+				total_number_of_records, self._timedelta_str(total_minutes_worked))))
+		else:
+			output = output[:-1]
 
 		for line in output:
 			print(line)
 
 
-	def _list_day(self, day:dt.date) -> Tuple[List[str], int]:
-		""" Produce a list of output strings describing the entries stored on the given day. """
+	def _evaluate_day(self, day:dt.date) -> Tuple[List[str], int]:
+		"""
+		Produce a list of output strings describing the records stored on the given day.
+		Return the output list as well as the number of records.
+		"""
 
-		entries:List[Record] = self.dao.get_entries_date(day)
+		records:List[Record] = self.dao.get_entries_date(day)
 		result = []
 
-		result.append("{: <3}, {}: {} entries".format(
-			day.strftime("%a"), day.strftime("%d.%m."), len(entries)))
+		result.append("{: <3}, {}: {} records".format(
+			day.strftime("%a"), day.strftime("%d.%m."), len(records)))
 
 		total_minutes:float = 0.0
 
-		for record in entries:
+		for record in records:
 			minutes:float = record.get_minutes()
 			total_minutes += minutes
-			result.append("{} – {} | {}".format(
-				record.start.strftime(TIME_FORMAT_READABLE),
-				record.end.strftime(TIME_FORMAT_READABLE),
+			result.append("{} | {}".format(
+				record.strf(TIME_FORMAT),
 				self._timedelta_str(minutes)
 			))
 
-		if len(entries) > 0:
+		if len(records) > 0:
 			result[0] = Color.bold(result[0])
 			result.append(" " * 13 + " = {}".format(self._timedelta_str(minutes=total_minutes)))
 
-		return result, len(entries)
+		return result, len(records)
+
+
+	# edit + remove #
+
+	def edit(self, args) -> None:
+		""" Edit protocol entries. Currently supports changing the time. """
+
+		selection = self._start_manipulation_mode(args, "edit")
+		if not selection:
+			return
+
+		protocol:ProtocolMeta
+		selected_records:List[Record]
+		protocol, selected_records = selection
+
+		edited:int = 0
+
+		for record in selected_records:
+			print("Selected record: " + record.strf(TIME_FORMAT))
+
+			new_start:dt.datetime = self._new_time_or_not(time_name="start", old_val=record.start)
+			new_end:dt.datetime = self._new_time_or_not(time_name="end", old_val=record.end)
+			new_record:Record = Record(start=new_start, end=new_end)
+
+			if new_record == record:
+				print("Unchanged")
+				continue
+
+			user_choice = input("Change\n\t{}\nto\n\t{}\n? [Y/n]\n".format(
+				record.strf(TIME_FORMAT),
+				new_record.strf(TIME_FORMAT))
+			)
+			if user_choice.lower() == "y":
+				protocol.replace(record=record, new_record=new_record)
+				edited += 1
+				print("Done")
+			else:
+				print("Skipped")
+
+		self._end_manipulation_mode(num_edited=edited, verb="edited")
+
+
+	def _new_time_or_not(self, time_name:str, old_val:dt.datetime) -> dt.datetime:
+		""" User interaction: Ask for a new time (or no change). """
+		user_choice = input("Enter a new " + time_name + " time (\"\" to leave unchanged):\n")
+		if user_choice == "":
+			return old_val
+		else:
+			return self.resolve_time_argument(
+				argument=user_choice, baseline_date=old_val.date(), rounding_mode=RoundingMode.NONE)
+
+
+	def remove(self, args) -> None:
+		""" Remove protocol entries. """
+
+		selection = self._start_manipulation_mode(args, "remove")
+		if not selection:
+			return
+
+		protocol:ProtocolMeta
+		selected_records:List[Record]
+		protocol, selected_records = selection
+
+		for record in selected_records:
+			protocol.remove(record)
+
+		self._end_manipulation_mode(num_edited=len(selected_records), verb="removed")
+
+
+	def _start_manipulation_mode(self, args, verb:str) -> Optional[Tuple[ProtocolMeta, List[Record]]]:
+		""" Common functionality for both manipulation modes. """
+
+		date:dt.date = self.get_date(args)
+		protocol:ProtocolMeta = self.dao.get_container(date=date)
+		records:List[Record] = protocol.get_entries()
+		date_readable:str = self._readable_d(date)
+
+		if not records:
+			print("No entries on selected date: " + date_readable)
+			return None
+
+		print(verb.capitalize() + " mode – " + date_readable)
+
+		all_indices:List[int] = list(range(len(records)))
+		zipped_records:Dict[int, Record] = { i : r for (i, r) in zip(all_indices, records) }
+
+		print()
+		for i, record in zipped_records.items():
+			print("[{}] {}".format(i, record.strf(TIME_FORMAT)))
+		print()
+
+		user_choice:str = ""
+		while user_choice not in ["all"] + [str(i) for i in all_indices]:
+			user_choice = input("Which element? Enter an index [{}..{}] or \"all\":\n".format(
+				0, len(records) - 1))
+
+		selected_indices:List[int] = []
+		if user_choice == "all":
+			selected_indices = all_indices
+		else:
+			selected_indices = [int(user_choice)]
+
+		return protocol, [zipped_records[i] for i in selected_indices]
+
+
+	def _end_manipulation_mode(self, num_edited:int, verb:str) -> None:
+		""" Print result message, update info hash. """
+
+		print(verb.capitalize() + " {} record{}".format(num_edited, "s" if num_edited != 1 else ""))
+
+		# Only update the info hash if we actually changed something (double-check)
+		if num_edited > 0:
+			self.dao.update_info_file()
 
 
 	# rehash #
@@ -763,6 +1053,10 @@ class Work(object):
 
 		if args.s_target == "dir":
 			print("Protocol directory: {}".format(self.dao.protocol_directory))
+		elif args.s_target == "holidays":
+			for d, h in self.configuration.reduced_hour_days.items():
+				h_string = "(" + str(h) + " hours)" if h else ""
+				print("{} {}".format(d.strftime(DATE_FORMAT), h_string))
 		else:
 			raise NotImplementedError("Target {} unknown".format(args.s_target))
 
@@ -785,7 +1079,7 @@ class Work(object):
 	def _readable_dt(self, date_and_time:dt.datetime) -> str:
 		""" Convert the given datetime.datetime to a human readable string with the time and day. """
 
-		result:str = date_and_time.strftime(TIME_FORMAT_READABLE)
+		result:str = date_and_time.strftime(TIME_FORMAT)
 		result += " " + self._readable_d(date_and_time.date())
 
 		return result
@@ -801,7 +1095,7 @@ class Work(object):
 		elif date == (dt.date.today() - dt.timedelta(days=1)):
 			return "yesterday"
 		else:
-			return "on " + date.strftime(DATE_FORMAT_READABLE)
+			return "on " + date.strftime(DATE_FORMAT_FULL)
 
 
 	def _minutes_logged_on(self, requested_date:dt.date) -> float:
@@ -825,6 +1119,21 @@ class Work(object):
 		return util.minutes_difference(start=active_start, end=self._dt_now_stripped())
 
 
+	def _total_minutes_worked_today(self) -> Tuple[float, float]:
+		"""
+		Return the total minutes worked until now.
+		Includes all of today's protocol entries, as well as the current run (if active).
+		"""
+
+		minutes_protocol = self._minutes_logged_on(requested_date=dt.date.today())
+		minutes_active_run:float = 0.0
+
+		if self.dao.run_active():
+			minutes_active_run = self._minutes_active_run()
+
+		return minutes_protocol, minutes_active_run
+
+
 	def _timedelta_str(self, minutes:float) -> str:
 		"""
 		Return a string representing the minutes (e.g. 150.0) as HH:MM (e.g. 2 h 30 m).
@@ -833,20 +1142,52 @@ class Work(object):
 
 		if minutes < 0:
 			raise ValueError("Timedelta can only be computed for positive minute values.")
-		elif minutes == 0:
-			return "0 m"
 
 		only_hours:int = int(minutes // 60)
 		only_minutes:int = int(minutes % 60)
+		# Handle the corner case of both rounding down to zero
+		if only_hours + only_minutes == 0:
+			return "0 m"
+
 		hour_part:str = "" if only_hours == 0 else "{} h".format(only_hours)
 		minute_part:str = "" if only_minutes == 0 else "{} m".format(only_minutes)
 
 		return "{} {}".format(hour_part, minute_part).strip()
 
 
-	def _minutes_per_day(self) -> List[float]:
+	def _timedelta_str_signed(self, minutes:float) -> str:
+		""" Return a timedelta string with sign. Allows negative values. """
+
+		result = ""
+		if minutes > 0:
+			result = "+ "
+		elif minutes < 0:
+			result = "- "
+		result += self._timedelta_str(abs(minutes))
+		return result
+
+
+	def _minutes_per_days(self, days:List[dt.date]) -> List[Tuple[dt.date, float]]:
 		""" Return a list of the minutes to work on each day. """
-		return [8.0 * 60.0] * 5 + [0.0] * 2
+
+		result:List[Tuple[dt.date, float]] = []
+		normal_hours:List[float] = [8.0] * 5 + [0.0] * 2
+
+		for i, day in zip(range(7), days):
+			hours = normal_hours[i]
+			if day in self.configuration.reduced_hour_days:
+				hours = self.configuration.reduced_hour_days[day]
+			result.append((day, hours * 60.0))
+
+		return result
+
+
+	def _minutes_per_day(self, day:dt.date) -> float:
+		""" Return the minutes to work on the given day. """
+
+		mins_per_days = self._minutes_per_days(days=[day])[0]
+		_, minutes = mins_per_days
+		return minutes
 
 
 	def _minute_balance(self, week:List[dt.date]) -> float:
@@ -861,7 +1202,7 @@ class Work(object):
 
 		deltas:List[float] = []
 
-		for day, minutes_expected in zip(week, self._minutes_per_day()):
+		for day, minutes_expected in self._minutes_per_days(days=week):
 			minutes_logged:float = self._minutes_logged_on(requested_date=day)
 			deltas.append(minutes_expected - minutes_logged)
 
@@ -871,6 +1212,7 @@ class Work(object):
 	def _minute_balance_up_to(self, day:dt.date) -> float:
 		"""
 		Return the minute balance for all days in the given day's week, excluding itself.
+		Correctly handles Monday and Sunday.
 		 see: `_minute_balance()`
 		"""
 
@@ -894,12 +1236,38 @@ class Work(object):
 		# The weekday is a 0-6 number for Mon-Sun
 		wd:int = day.weekday()
 		monday:dt.date = day - dt.timedelta(days=wd)
-		week:List[dt.date] = [monday + dt.timedelta(days=i) for i in range(7)]
+		friday:dt.date = monday + dt.timedelta(days=6)
+		week:List[dt.date] = self._get_period(period_start=monday, period_end=friday)
 
 		if day not in week:
 			raise RuntimeError("Invalid week calculated")
 
 		return week
+
+
+	def _containing_month(self, day:dt.date) -> List[dt.date]:
+		""" Return the month that contains the given day. """
+
+		first:dt.date = day.replace(day=1)
+		date_next_month:dt.date = first + dt.timedelta(days=32) # Get a day from the following month
+		last = date_next_month - dt.timedelta(days=date_next_month.day) # 7th - 7 = last of month before
+
+		return self._get_period(period_start=first, period_end=last)
+
+
+	def _get_period(self, period_start:dt.date, period_end:dt.date) -> List[dt.date]:
+		""" Return a period defined by two dates. Order of start and end does not influence the result. """
+
+		period_ends:List[dt.date] = sorted([period_start, period_end])
+		start_day, end_day = period_ends
+
+		period:List[dt.date] = []
+		iterated_day = start_day
+		while iterated_day <= end_day:
+			period.append(iterated_day)
+			iterated_day += dt.timedelta(days=1)
+
+		return period
 
 
 ### Other classes ###
@@ -938,4 +1306,8 @@ class InvalidOperationWarning(Warning):
 ### Main program trigger ###
 
 if __name__ == "__main__":
-	Work().main()
+	try:
+		Work().main()
+	except KeyboardInterrupt:
+		print("Cancelled")
+		sys.exit(130)

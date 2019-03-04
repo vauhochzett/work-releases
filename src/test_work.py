@@ -4,119 +4,130 @@
 import datetime as dt
 import math
 import random
+import tempfile
 from typing import List, Tuple
+from types import SimpleNamespace
 
-from work import Work, RoundingMode, START_NAMES, STOP_NAMES
+from work import Work, InvalidOperationWarning, RoundingMode, START_NAME, STOP_NAME
+from components.container import Record
 
 LONG_TIME_FORMAT = "%H:%M %d.%m.%Y"
 TIME_FORMATTER = lambda t: t.strftime("%H:%M (%d.%m.%Y)")
 
-WORK = Work()
+START = START_NAME
+STOP = STOP_NAME
 
-START = START_NAMES[0]
-STOP = STOP_NAMES[0]
+_DIRS:List[tempfile.TemporaryDirectory] = []
 
+def new_work() -> Work:
+    TD = tempfile.TemporaryDirectory()
+    _DIRS.append(TD)
+    work = Work()
+    work._reinit(base_dir=TD.name, load_rc=True)
+    return work
 
-def test_get_time():
-    """ Tests for the get_time argument unpacker. """
+def teardown_module(module):
+    for d in module._DIRS:
+        d.cleanup()
 
-    # # No time given in mode start – approximately now (but smaller)
-    # expected_result = dt.datetime.now()
-    # args_start = get_args_like_obj(None, None, START)
-    # args_stop = get_args_like_obj(None, None, STOP)
-    # actual_result_start = WORK.get_time(args_start)
-    # actual_result_stop = WORK.get_time(args_stop)
-
-    # # No more than 15 minutes difference to the actual time; start: positive (before); stop: negative (after)
-    # assert math.floor((expected_result - actual_result_start) / dt.timedelta(minutes=1)) in range(0, 15)
-    # assert math.floor((expected_result - actual_result_stop) / dt.timedelta(minutes=1)) in range(-15, 0)
-
-    # # given_at, given_on, expected_result
-    # test_cases = [
-    #     # Only --at – all times today
-    #     ("12",   None, get_datetime_HHMM("12:00")),
-    #     ("19:3", None, get_datetime_HHMM("19:03")),
-    #     ("1:54", None, get_datetime_HHMM("01:54")),
-
-    #     # --at and --on (no year)
-    #     ("09",    "12.2.",    get_datetime_HHMM_DDMM_YYYY("09:00", "12.02.")),
-    #     ("15:20", "29.03.",   get_datetime_HHMM_DDMM_YYYY("15:20", "29.03.")),
-    #     ("19:3",  "1.1.19",   get_datetime_HHMM_DDMM_YYYY("19:03", "01.01.", "2019")),
-    #     ("2:22",  "23.12.21", get_datetime_HHMM_DDMM_YYYY("02:22", "23.12.", "2021")),
-    # ]
-
-    # for given_at, given_on, expected_result in test_cases:
-    #     args = get_args_like_obj(at=given_at, on=given_on, mode=random.choice([START, STOP]))
-    #     actual_result = WORK.get_time(args)
-    #     assert datetimes_are_equal(expected_result, actual_result)
-
-    assert True == False
+WORK = new_work()
 
 
-def get_args_like_obj(time, on, mode, time_to=None):
+def test_get_single_time():
+    """ Tests for the get_single_time argument unpacker.
+    Parser is tested in `test_resolve_time_argument`. """
 
-    class ns(object):
-        def __init__(self, time, time_to, on, mode):
-            if time_to is None:
-                self.time = time
-            else:
-                self.time_from = time
-                self.time_to = time_to
-            self.on = on
-            self.mode = mode
+    expected_result = WORK._dt_now_stripped()
+    actual_result_start = WORK.get_single_time(SimpleNamespace(time="now", mode=START))
+    actual_result_stop = WORK.get_single_time(SimpleNamespace(time="now", mode=STOP))
+    delta = lambda e, a: math.floor((e - a) / dt.timedelta(minutes=1))
+    assert delta(expected_result, actual_result_start) in range(0, 15) # delta may be [0,  14]
+    assert delta(expected_result, actual_result_stop) in range(-14, 1) # delta may be [-14, 0]
 
-    return ns(time=time, time_to=time_to, on=on, mode=mode)
-
+    expected_result = get_datetime_HHMM("20:39")
+    actual_result = WORK.get_single_time(SimpleNamespace(time="20:39", mode=START))
+    assert datetimes_are_equal(expected_result, actual_result)
 
 
-def test_parse_date_str():
-    """ Tests for Work().parse_date_str(date_str) """
+def test_get_time_from_and_to():
+    """ Tests for the get_time_from_and_to argument unpacker.
+    Parser is tested in `test_resolve_time_argument`. """
 
-    # given_str, expected_result
-    test_cases = [
-        # No year given
-        ("01.01.", get_date_DDMM("01.01.")),
-        ("12.2.",  get_date_DDMM("12.02.")),
-        ("29.03.", get_date_DDMM("29.03.")),
-        ( "9.9.",  get_date_DDMM("09.09.")),
-        ("24.12.", get_date_DDMM("24.12.")),
-
-        # Explicit year given (%y)
-        ("01.01.19", get_date_DDMMYYYY("01.01.2019")),
-        (  "2.2.20", get_date_DDMMYYYY("02.02.2020")),
-        ( "25.3.21", get_date_DDMMYYYY("25.03.2021")),
-        (  "4.4.01", get_date_DDMMYYYY("04.04.2001")),
-        ( "9.09.19", get_date_DDMMYYYY("09.09.2019")),
+    # time_from, time_to, expected_result_from, expected_result_to
+    test_cases:List[Tuple[str, str, dt.datetime]] = [
+        ("1",     "2",     get_datetime_HHMM("01:00"), get_datetime_HHMM("02:00")),
+        ("12:20", "5",     get_datetime_HHMM("12:20"), get_datetime_HHMM("05:00")),
+        ("9:2",   "3:1",   get_datetime_HHMM("09:02"), get_datetime_HHMM("03:01")),
+        ("21:12", "12:21", get_datetime_HHMM("21:12"), get_datetime_HHMM("12:21")),
+        ("15",    "19:59", get_datetime_HHMM("15:00"), get_datetime_HHMM("19:59")),
+        ("23:3",  "22:22", get_datetime_HHMM("23:03"), get_datetime_HHMM("22:22")),
     ]
 
-    for given_str, expected_result in test_cases:
-        actual_result:dt.date = WORK.parse_date_str(given_str)
+    for time_f, time_t, expected_f, expected_t in test_cases:
+        mode = random.choice([START, STOP])
+        args = SimpleNamespace(time_from=time_f, time_to=time_t, mode=mode)
+        actual_f, actual_t = WORK.get_time_from_and_to(args, baseline_date=dt.date.today())
+
+        assert datetimes_are_equal(expected_f, actual_f)
+        assert datetimes_are_equal(expected_t, actual_t)
+
+
+def test_resolve_time_argument():
+    """ Tests for the time argument parser.
+    Special case: "now". """
+
+    today = dt.date.today()
+    expected_result = WORK._dt_now_stripped()
+    actual_result_down = WORK.resolve_time_argument(
+        argument="now", baseline_date=today, rounding_mode=RoundingMode.DOWN)
+    actual_result_up = WORK.resolve_time_argument(
+        argument="now", baseline_date=today, rounding_mode=RoundingMode.UP)
+    actual_result_none = WORK.resolve_time_argument(
+        argument="now", baseline_date=today, rounding_mode=RoundingMode.NONE)
+
+    delta = lambda e, a: math.floor((e - a) / dt.timedelta(minutes=1))
+    assert delta(expected_result, actual_result_down) in range(0, 15) # delta may be [0,  14]
+    assert delta(expected_result, actual_result_up) in range(-14, 1)  # delta may be [-14, 0]
+    assert delta(expected_result, actual_result_none) == 0
+
+    expected_result = get_datetime_HHMM("23:59")
+    for rounding_mode in [RoundingMode.UP, RoundingMode.DOWN, RoundingMode.NONE]:
+        actual_result = WORK.resolve_time_argument(
+            argument="23:59",
+            baseline_date=dt.date.today(),
+            rounding_mode=rounding_mode
+        )
+        assert datetimes_are_equal(expected_result, actual_result)
+
+
+def test_get_date():
+    """ Tests for the get_date argument unpacker.
+    Parser is tested in `test_resolve_date_argument`. """
+
+    # Two modes: No date given -> Today; Date given -> That date
+    test_cases = [
+        (None,      dt.date.today()),
+        ("12.1.19", dt.date(year=2019, month=1, day=12)),
+    ]
+    for date_arg, expected_result in test_cases:
+        actual_result = WORK.get_date(SimpleNamespace(date=date_arg))
         assert expected_result == actual_result
 
 
-def test_parse_time_str():
-    """ Tests for Work().parse_time_str(time_str) """
+def test_resolve_date_argument():
+    """ Tests for the date argument parser.
+    Special cases: "today", "yesterday". """
 
-    # given_str, expected_result
-    test_cases:List[Tuple[str, dt.time]] = [
-        # Just the hour
-        ( "0", get_time_HHMM("00:00")),
-        ( "1", get_time_HHMM("01:00")),
-        ("12", get_time_HHMM("12:00")),
-        ("19", get_time_HHMM("19:00")),
-        ("23", get_time_HHMM("23:00")),
-
-        # HH:MM
-        ("00:00", get_time_HHMM("00:00")),
-        ("05:2" , get_time_HHMM("05:02")),
-        ( "7:29", get_time_HHMM("07:29")),
-        ("22:01", get_time_HHMM("22:01")),
-        ("23:59", get_time_HHMM("23:59")),
+    # date, expected_result
+    test_cases:List[Tuple[str, dt.date]] = [
+        ("today",     dt.date.today()),
+        ("yesterday", (dt.date.today() - dt.timedelta(days=1))),
+        ("1.2.29",    dt.date(year=2029, month=2, day=1)),
     ]
 
-    for given_str, expected_result in test_cases:
-        actual_result:dt.time = WORK.parse_time_str(given_str)
-        assert times_are_equal(expected_result, actual_result)
+    for date_str, expected_result in test_cases:
+        actual_result = WORK.resolve_date_argument(argument=date_str)
+        assert expected_result == actual_result
 
 
 def test_round_time_basic():
@@ -175,8 +186,6 @@ def test_round_time_basic():
         actual_result = WORK.round_time(baseline_time, mode)
         assert datetimes_are_equal(expected_result, actual_result)
 
-    print_success("test_get_time_rounded_basic")
-
 
 def test_round_time_buckets():
     """ Tests for Work().round_time(baseline_time, mode) varying the buckets """
@@ -197,26 +206,177 @@ def test_round_time_buckets():
         assert datetimes_are_equal(expected_result, actual_result)
 
 
-def test_timedelta_str():
-    """ Tests for work._timedelta_str(minutes) """
+def test_parse_time_str():
+    """ Tests for Work().parse_time_str(time_str) """
 
+    # given_str, expected_result
+    test_cases:List[Tuple[str, dt.time]] = [
+        # Just the hour
+        ( "0", get_time_HHMM("00:00")),
+        ( "1", get_time_HHMM("01:00")),
+        ("12", get_time_HHMM("12:00")),
+        ("19", get_time_HHMM("19:00")),
+        ("23", get_time_HHMM("23:00")),
+
+        # HH:MM
+        ("00:00", get_time_HHMM("00:00")),
+        ("05:2" , get_time_HHMM("05:02")),
+        ( "7:29", get_time_HHMM("07:29")),
+        ("22:01", get_time_HHMM("22:01")),
+        ("23:59", get_time_HHMM("23:59")),
+    ]
+
+    for given_str, expected_result in test_cases:
+        actual_result:dt.time = WORK.parse_time_str(given_str)
+        assert times_are_equal(expected_result, actual_result)
+
+
+def test_parse_date_str():
+    """ Tests for Work().parse_date_str(date_str) """
+
+    # given_str, expected_result
+    test_cases = [
+        # No year or month given
+        ("01.", get_date_DD("01.")),
+        ("2.",  get_date_DD("02.")),
+        ("19.", get_date_DD("19.")),
+        ("25.", get_date_DD("25.")),
+
+        # No year given
+        ("01.01.", get_date_DDMM("01.01.")),
+        ("12.2.",  get_date_DDMM("12.02.")),
+        ("29.03.", get_date_DDMM("29.03.")),
+        ( "9.9.",  get_date_DDMM("09.09.")),
+        ("24.12.", get_date_DDMM("24.12.")),
+
+        # Explicit year given (%y)
+        ("01.01.19", get_date_DDMMYYYY("01.01.2019")),
+        (  "2.2.20", get_date_DDMMYYYY("02.02.2020")),
+        ( "25.3.21", get_date_DDMMYYYY("25.03.2021")),
+        (  "4.4.01", get_date_DDMMYYYY("04.04.2001")),
+        ( "9.09.19", get_date_DDMMYYYY("09.09.2019")),
+    ]
+
+    for given_str, expected_result in test_cases:
+        actual_result:dt.date = WORK.parse_date_str(given_str)
+        assert expected_result == actual_result
+
+
+## TESTS FOR MODES
+# TODO start (errors?) -> debug, dry_run arguments!
+# TODO stop (see start)
+# TODO add (see)
+# TODO pause
+# TODO cancel
+
+
+def test_can_i_add_this():
+    """ Tests for Work()._can_i_add_this(start, end) """
+
+    # Stateless checks
+
+    # Dates the same / different
+
+    # Ensure we are operating on the same day
+    s1 = dt.datetime.now().replace(hour=12)
+    e11 = s1 + dt.timedelta(minutes=30)
+    # No error
+    WORK._can_i_add_this(start_time=s1, end_time=e11, operation="TEST")
+
+    e12 = s1 + dt.timedelta(days=1)
+    # Expected error
+    assert_throws_invop(lambda: WORK._can_i_add_this(start_time=s1, end_time=e12, operation="TEST"))
+
+    # End time is before / after the start time
+
+    s2 = dt.datetime.now().replace(hour=15, minute=15, second=0, microsecond=0)
+    e21 = s2 + dt.timedelta(minutes=random.randint(1, 60), hours=random.randint(0, 2))
+    # No error
+    WORK._can_i_add_this(start_time=s2, end_time=e21, operation="TEST")
+
+    e22 = s2 - dt.timedelta(minutes=random.randint(1, 60), hours=random.randint(0, 2))
+    # Expected error
+    assert_throws_invop(lambda: WORK._can_i_add_this(start_time=s2, end_time=e22, operation="TEST"))
+
+    # Stateful checks
+
+    # Has / does not have entry
+
+    work = new_work()
+    # Prepare
+    s31 = work._dt_now_stripped().replace(hour=12, minute=15)
+    e31 = s31 + dt.timedelta(hours=1)
+    work.dao.add_protocol_entry(start_time=s31, end_time=e31)
+
+    # Possible, no overlap
+    s32 = s31 + dt.timedelta(hours=2)
+    e32 = e31 + dt.timedelta(hours=2)
+    # No error
+    work._can_i_add_this(start_time=s32, end_time=e32, operation="TEST")
+
+    # Not possible, overlaps
+    e33 = e31 + dt.timedelta(hours=5)
+    # Expected error
+    assert_throws_invop(lambda: work._can_i_add_this(start_time=s31, end_time=e33, operation="TEST"))
+
+
+def assert_throws_invop(action) -> None:
+    try:
+        action()
+        # Not thrown
+        assert False
+    except InvalidOperationWarning:
+        # Correctly thrown
+        return
+
+
+def test_minutes_worked():
+    """ Regression tests for Work()._minutes_worked() """
+
+    input_records:List[Record] = [
+        Record(start=get_datetime_HHMM("10:00"), end=get_datetime_HHMM("12:00")),
+        Record(start=get_datetime_HHMM("13:01"), end=get_datetime_HHMM("13:09")),
+        Record(start=get_datetime_HHMM("23:58"), end=get_datetime_HHMM("23:59")),
+    ]
+
+    test_cases:List[Tuple[float, List[Record]]] = [
+        (0, []),
+        (120, input_records[:1]),
+        (120 + 8 + 1, input_records),
+    ]
+
+    for expected_result, given_records in test_cases:
+        actual_result = WORK._minutes_worked(records=given_records)
+        assert expected_result == actual_result
+
+
+def test_timedelta_str():
+    """ Regression tests for Work()._timedelta_str(minutes) """
+
+    fmt_one = lambda h, s: "{} {}".format(h, s)
     fmt_h_m = lambda x, y: "{} h {} m".format(x, y)
-    hour_inputs = [random.randint(0, 20) for i in range(20)]
-    minute_inputs = [random.randint(0, 59) for i in range(20)]
+    hour_inputs = [random.randint(1, 20) for i in range(20)]
+    minute_inputs = [random.randint(1, 59) for i in range(20)]
     combined_inputs = [(m + (60 * h), h, m) for h, m in zip(hour_inputs, minute_inputs)]
 
     # input, expected_output
     test_cases = [
         # Cases to always check
-        (1, fmt_h_m(0, 1)),
-        (59, fmt_h_m(0, 59)),
-        (119, fmt_h_m(1, 59)),
-        (120, fmt_h_m(2, 0)),
-        (121, fmt_h_m(2, 1)),
+        (0,     fmt_one(0, "m")),
+        (0.4,   fmt_one(0, "m")), # Rounds to 0
+        (1,     fmt_one(1, "m")),
+        (59,    fmt_one(59, "m")),
+        (119,   fmt_h_m(1, 59)),
+        (120,   fmt_one(2, "h")),
+        (120.9, fmt_one(2, "h")), # Rounds to 120
+        (121,   fmt_h_m(2, 1)),
     ]
 
     for m in minute_inputs:
-        test_cases.append((m, fmt_h_m(0, m)))
+        test_cases.append((m, fmt_one(m, "m")))
+
+    for h in hour_inputs:
+        test_cases.append((h * 60, fmt_one(h, "h")))
 
     for inp, h, m in combined_inputs:
         test_cases.append((inp, fmt_h_m(h, m)))
@@ -224,6 +384,87 @@ def test_timedelta_str():
     for minutes_input, expected_result in test_cases:
         actual_result = WORK._timedelta_str(minutes_input)
         assert actual_result == expected_result
+
+
+def test_timedelta_str_signed():
+    """ Regression tests for Work()._timedelta_str(minutes) """
+
+    MINUS = "- "
+    PLUS  = "+ "
+    # input, expected result's BEGINNING
+    test_cases:List[Tuple[float, str]] = [
+        (-12.9, MINUS + "12"),
+        ( -0.9, MINUS + "0"),
+        (  0.0,  "0"),
+        ( 19.0, PLUS + "19"),
+        (  3.2, PLUS + "3"),
+    ]
+
+    for input_val, expected_begin in test_cases:
+        result = WORK._timedelta_str_signed(minutes=input_val)
+        actual_begin = result[:len(expected_begin)]
+        assert expected_begin == actual_begin
+
+
+def test_dt_now_stripped():
+    """ Regression tests for Work()._dt_now_stripped() """
+
+    result:dt.datetime = WORK._dt_now_stripped()
+    now:dt.datetime = dt.datetime.now()
+    assert result.second == 0
+    assert result.microsecond == 0
+    assert (result.hour, result.minute) == (now.hour, now.minute)
+    assert result.date() == now.date()
+
+
+def test_containing_week():
+    """ Tests for Work()._containing_week() """
+
+    test_cases:List[Tuple[dt.date, List[dt.date]]] = [
+        (dt.date(2019, 3, 13), [dt.date(2019, 3, d) for d in [11, 12, 13, 14, 15, 16, 17]]),
+        (dt.date(2019, 5, 31), [dt.date(2019, 5, d) for d in [27, 28, 29, 30, 31]] + [dt.date(2019, 6, 1), dt.date(2019, 6, 2)]),
+        (dt.date(2019, 12, 1), [dt.date(2019, 11, d) for d in [25, 26, 27, 28, 29, 30]] + [dt.date(2019, 12, 1)]),
+    ]
+
+    for input_day, expected_result in test_cases:
+        actual_result = WORK._containing_week(day=input_day)
+        assert expected_result == actual_result
+
+
+def test_containing_month():
+    """ Tests for Work()._containing_month() """
+
+    test_cases:List[Tuple[dt.date, List[dt.date]]] = [
+        (dt.date(2019, 2, 12), [dt.date(2019, 2, d) for d in range(1, 29)]),
+        (dt.date(2019, 9, 30), [dt.date(2019, 9, d) for d in range(1, 31)]),
+        (dt.date(2020, 2,  1), [dt.date(2020, 2, d) for d in range(1, 30)]),
+    ]
+
+    for input_day, expected_result in test_cases:
+        actual_result = WORK._containing_month(day=input_day)
+        assert expected_result == actual_result
+
+
+def test_get_period():
+    """ Tests for Work()._get_period() """
+
+    test_cases:List[Tuple[dt.date, dt.date, List[dt.date]]] = [
+        (dt.date(2018, 5, 28), dt.date(2018, 6, 3),
+            [dt.date(2018, m, d) for d, m in zip([28, 29, 30, 31, 1, 2, 3], [5] * 4 + [6] * 3)]),
+        (dt.date(2001, 12, 30), dt.date(2002, 2, 1),
+            [dt.date(2001, 12, 30), dt.date(2001, 12, 31)]
+            + [dt.date(2002, 1, d) for d in range(1, 32)]
+            + [dt.date(2002, 2, 1)]),
+        # Corner case: Single day
+        (dt.date(2100, 1, 31), dt.date(2100, 1, 31), [dt.date(2100, 1, 31)]),
+        # Corner case: Negative period (should be equivalent)
+        (dt.date(2099, 4, 30), dt.date(2099, 4, 26),
+            [dt.date(2099, 4, d) for d in range(26, 31)]),
+    ]
+
+    for input_start, input_end, expected_result in test_cases:
+        actual_result = WORK._get_period(period_start=input_start, period_end=input_end)
+        assert expected_result == actual_result
 
 
 ### Helpers ###
@@ -243,11 +484,15 @@ def get_datetime_HHMM_DDMM_YYYY(time_str, date_str, year_str=None) -> dt.datetim
     return dt.datetime.strptime("{} {}{}".format(time_str, date_str, year_str), "%H:%M %d.%m.%Y")
 
 
-def get_date_DDMM(date_string) -> dt.date:
+def get_date_DD(date_string:str) -> dt.date:
+    return get_date_DDMM("{}{}.".format(date_string, dt.date.today().month))
+
+
+def get_date_DDMM(date_string:str) -> dt.date:
     return get_date_DDMMYYYY("{}{}".format(date_string, dt.date.today().year))
 
 
-def get_date_DDMMYYYY(date_string) -> dt.date:
+def get_date_DDMMYYYY(date_string:str) -> dt.date:
     return dt.datetime.strptime(date_string, "%d.%m.%Y").date()
 
 
@@ -260,10 +505,5 @@ def datetimes_are_equal(baseline_dt:dt.datetime, result_dt:dt.datetime):
     return 30 > abs((baseline_dt - result_dt).total_seconds())
 
 
-def print_error(method_name, expected, actual, result_formatter):
-    print("ERROR ({}): Expected: {}, Actual: {}"
-        .format(method_name, result_formatter(expected), result_formatter(actual)))
-
-
-def print_success(method_name):
-    print("GOOD ({})".format(method_name))
+def bare_args():
+    return SimpleNamespace(debug=True, dry_run=False)

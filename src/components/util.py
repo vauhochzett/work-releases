@@ -6,7 +6,7 @@
 import datetime as dt
 from typing import Optional, List, Tuple
 
-from dao.consts import TIME_FORMAT
+from components.consts import TIME_FORMAT
 
 
 def verify_date_arguments(year:Optional[int], month:Optional[int] = None, day:Optional[int] = None):
@@ -17,7 +17,7 @@ def verify_date_arguments(year:Optional[int], month:Optional[int] = None, day:Op
 
 	if (year is None
 		or (month is None and day is not None)):
-		raise RuntimeError("Invalid combination of year, month and day")
+		raise TypeError("Invalid combination of year, month and day")
 
 	month = month or 1
 	day = day or 1

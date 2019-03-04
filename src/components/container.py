@@ -8,8 +8,8 @@ import datetime as dt
 import os
 from typing import List, Iterator, Tuple, Dict, Optional
 
-from dao import util
-from dao.consts import TIME_FORMAT
+from components import util
+from components.consts import TIME_FORMAT
 
 
 ### Record container classes ###
@@ -32,6 +32,22 @@ class Record(object):
 		""" Create a row for a protocol file from this record. """
 		format = lambda d: d.strftime(TIME_FORMAT)
 		return [format(self.start), format(self.end)]
+
+
+	def strf(self, format_s:str) -> str:
+		""" Formatted start and end. """
+		return "{} – {}".format(self.start.strftime(format_s), self.end.strftime(format_s))
+
+
+	def __repr__(self) -> str:
+		""" String representation (simple) """
+		return "Record(start={}, end={})".format(self.start.strftime(TIME_FORMAT), self.end.strftime(TIME_FORMAT))
+
+
+	def __eq__(self, other):
+		if other is None or type(other) is not Record:
+			return False
+		return self.start == other.start and self.end == other.end
 
 
 	@staticmethod
@@ -59,8 +75,16 @@ class ProtocolMeta(object):
 		""" Access the entries in this object's range. """
 		raise NotImplementedError()
 
-	def add_entry(self, start:dt.datetime, end:dt.datetime) -> None:
-		""" Store a new entry in this object. """
+	def add(self, record:Record) -> None:
+		""" Add an entry to this object. """
+		raise NotImplementedError()
+
+	def remove(self, record:Record) -> None:
+		""" Remove a record from the protocol. Raises if it does not exist. """
+		raise NotImplementedError()
+
+	def replace(self, record:Record, new_record:Record) -> None:
+		""" Replace an entry in this object. """
 		raise NotImplementedError()
 
 	def flush(self) -> None:
@@ -73,12 +97,12 @@ class ProtocolDay(ProtocolMeta):
 
 	def __init__(self, year: int, month: int, day: int, path: str):
 		""" Ctor. """
+		util.verify_date_arguments(year=year, month=month, day=day)
+
 		self.year = year
 		self.month = month
 		self.day = day
 		self._path = path
-
-		util.verify_date_arguments(year=year, month=month, day=day)
 
 
 	def get_entries(self) -> List[Record]:
@@ -98,24 +122,30 @@ class ProtocolDay(ProtocolMeta):
 		return entries
 
 
-	def add_entry(self, start:dt.datetime, end:dt.datetime):
+	def add(self, record:Record) -> None:
 		""" Store a new entry on disk. Rewrites the file. """
 
-		if start.date() != self._date() or end.date() != self._date():
+		if record.start.date() != self._date() or record.end.date() != self._date():
 			raise IOError("Given start or end time lie on a different day!")
 
 		entries:List[Record] = self.get_entries()
-		entries.append(Record(start=start, end=end))
+		entries.append(record)
 		entries_processed:List[Record] = sort_and_merge(entries)
 
-		# Ensure a protocol directory exists only when actually writing to it
-		os.makedirs(os.path.dirname(self.get_path()), exist_ok=True)
+		self._write_out(records=entries_processed)
 
-		with open(self.get_path(), "w") as protocol_file:
-			protocol_writer = csv.writer(protocol_file)
-			for record in entries_processed:
-				row:List[str] = record.to_protocol_row()
-				protocol_writer.writerow(row)
+
+	def remove(self, record:Record) -> None:
+		""" Remove a record from the protocol. Raises if it does not exist. """
+		entries:List[Record] = self.get_entries()
+		entries.remove(record)
+		self._write_out(records=entries)
+
+
+	def replace(self, record:Record, new_record:Record) -> None:
+		""" Replace an entry in this object. """
+		self.remove(record)
+		self.add(new_record)
 
 
 	def flush(self) -> None:
@@ -128,17 +158,30 @@ class ProtocolDay(ProtocolMeta):
 		return dt.date(year=self.year, month=self.month, day=self.day)
 
 
+	def _write_out(self, records:List[Record]) -> None:
+		""" Write the given records to the file. Overwrites contents. """
+
+		# Ensure a protocol directory exists only when actually writing to it
+		os.makedirs(os.path.dirname(self.get_path()), exist_ok=True)
+
+		with open(self.get_path(), "w") as protocol_file:
+			protocol_writer = csv.writer(protocol_file)
+			for record in records:
+				row:List[str] = record.to_protocol_row()
+				protocol_writer.writerow(row)
+
+
 class ProtocolMonth(ProtocolMeta):
 	""" Container for a protocol month. """
 
 	def __init__(self, year: int, month: int, days_p: Dict[int, ProtocolDay], path: str):
 		""" Ctor. """
+		util.verify_date_arguments(year=year, month=month)
+
 		self.year = year
 		self.month = month
 		self.days_p = days_p
 		self._path = path
-
-		util.verify_date_arguments(year=year, month=month)
 
 
 	def get_entries(self) -> List[Record]:
@@ -156,11 +199,11 @@ class ProtocolYear(ProtocolMeta):
 
 	def __init__(self, year: int, months_p: Dict[int, ProtocolMonth], path: str):
 		""" Ctor. """
+		util.verify_date_arguments(year=year)
+
 		self.year = year
 		self.months_p = months_p
 		self._path = path
-
-		util.verify_date_arguments(year=year)
 
 
 	def get_entries(self) -> List[Record]:
@@ -195,6 +238,9 @@ class Protocol(ProtocolMeta):
 def sort_and_merge(entries:List[Record]) -> List[Record]:
 	""" Sort the given entries based on their start time and merge touching and overlapping entries. """
 
+	if not entries:
+		return []
+
 	# Intentionally create a copy
 	entries = sorted(entries, key=lambda entry: entry.start)
 	result:List[Record] = []
@@ -210,11 +256,9 @@ def sort_and_merge(entries:List[Record]) -> List[Record]:
 		if end <= last_start:
 			raise RuntimeError("Invalid sorting")
 
-		if start < last_end:
-			print("Warning – detected overlapping entries in protocol! Merging...")
-
 		# "Touch" or overlap -> Merge
 		if start <= last_end:
+			print("Warning – detected overlapping entries in protocol! Merging...")
 			result[last_insert] = Record(min((last_start, start)), max((last_end, end)))
 			continue
 

@@ -8,7 +8,7 @@ import json
 import os
 from typing import List, Tuple, Dict, Optional, IO
 
-from dao.consts import RC_FILE_PATH, DATE_FORMAT
+from components.consts import RC_FILE_PATH, DATE_FORMAT
 
 
 class RC(object):
@@ -56,8 +56,21 @@ class RC(object):
 		# Create RC with default values
 		rc = RC()
 		rc.reduced_hour_days = {
+			dt.date(2019,  1,  1) : 0.0,
+			dt.date(2019,  1,  6) : 0.0,
 			dt.date(2019,  3,  5) : 4.0,
+			dt.date(2019,  4, 19) : 0.0,
+			dt.date(2019,  4, 22) : 0.0,
+			dt.date(2019,  5,  1) : 0.0,
+			dt.date(2019,  5, 30) : 0.0,
+			dt.date(2019,  6, 10) : 0.0,
+			dt.date(2019,  6, 20) : 0.0,
+			dt.date(2019,  8, 15) : 0.0,
+			dt.date(2019, 10,  3) : 0.0,
+			dt.date(2019, 11,  1) : 0.0,
 			dt.date(2019, 12, 24) : 0.0,
+			dt.date(2019, 12, 25) : 0.0,
+			dt.date(2019, 12, 26) : 0.0,
 			dt.date(2019, 12, 31) : 0.0,
 		}
 
