@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # encoding=utf-8
 
-""" The DAO for the work module. """
+""" Utils for the work module. """
 
 import datetime as dt
 from typing import Optional, List, Tuple
@@ -26,4 +26,5 @@ def verify_date_arguments(year:Optional[int], month:Optional[int] = None, day:Op
 
 
 def minutes_difference(start:dt.datetime, end:dt.datetime) -> float:
+	""" Calculates the minutes between start and end time. If end < start the result is negative! """
 	return (end - start) / dt.timedelta(minutes=1)

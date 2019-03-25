@@ -16,11 +16,21 @@ from components.consts import TIME_FORMAT
 
 
 class Record(object):
-	""" A protocol record. """
+	""" A protocol record. Invariant: start <= end """
 
 	def __init__(self, start:dt.datetime, end:dt.datetime):
-		self.start = start
-		self.end = end
+		if start > end:
+			raise ValueError("Record start has to lie before its end")
+		self._start = start
+		self._end = end
+
+	@property
+	def start(self) -> dt.datetime:
+		return self._start
+
+	@property
+	def end(self) -> dt.datetime:
+		return self._end
 
 
 	def get_minutes(self) -> float:
@@ -44,14 +54,14 @@ class Record(object):
 		return "Record(start={}, end={})".format(self.start.strftime(TIME_FORMAT), self.end.strftime(TIME_FORMAT))
 
 
-	def __eq__(self, other):
+	def __eq__(self, other) -> bool:
 		if other is None or type(other) is not Record:
 			return False
 		return self.start == other.start and self.end == other.end
 
 
 	@staticmethod
-	def from_protocol_row(row: List[str]): # mypy doesn't support self-references here
+	def from_protocol_row(row: List[str]): # Python doesn't support self-references here
 		""" Parse one row of a protocol file in the form of ["start", "end"] and return a Record. """
 		start, end = row
 		parse = lambda x: dt.datetime.strptime(x, TIME_FORMAT)

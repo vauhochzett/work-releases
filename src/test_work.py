@@ -339,14 +339,36 @@ def test_minutes_worked():
         Record(start=get_datetime_HHMM("23:58"), end=get_datetime_HHMM("23:59")),
     ]
 
-    test_cases:List[Tuple[float, List[Record]]] = [
-        (0, []),
-        (120, input_records[:1]),
-        (120 + 8 + 1, input_records),
+    test_cases:List[Tuple[List[Record], float]] = [
+        ([],                0.0),
+        (input_records[:1], 120.0),
+        (input_records,     120 + 8 + 1.0),
     ]
 
-    for expected_result, given_records in test_cases:
+    for given_records, expected_result in test_cases:
         actual_result = WORK._minutes_worked(records=given_records)
+        assert expected_result == actual_result
+
+
+def test_total_pauses():
+    """ Tests for Work()._total_pauses() """
+
+    input_records:List[Record] = [
+        Record(start=get_datetime_HHMM( "1:00"), end=get_datetime_HHMM( "9:00")),
+        Record(start=get_datetime_HHMM("10:00"), end=get_datetime_HHMM("12:00")),
+        Record(start=get_datetime_HHMM("12:00"), end=get_datetime_HHMM("13:00")),
+        Record(start=get_datetime_HHMM("15:00"), end=get_datetime_HHMM("15:01")),
+    ]
+
+    test_cases:List[Tuple[List[Record], float]] = [
+        ([],                 0.0),
+        (input_records[0:1], 0.0),
+        (input_records[1:3], 0.0),
+        (input_records,      60 + 120.0),
+    ]
+
+    for given_records, expected_result in test_cases:
+        actual_result = WORK._total_pauses(records=given_records)
         assert expected_result == actual_result
 
 
