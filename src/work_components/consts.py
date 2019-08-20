@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
-# encoding=utf-8
 
 """ Shared constants """
 
 import os
 
-
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 
 # Directories
-PREFIX = "~/.local/share"
+PREFIX = os.path.expanduser("~/.local/share")
 DIRECTORY = os.path.join(PREFIX, "work")
 DIRECTORY_DEBUG = os.path.join(PREFIX, "debug", "work")
 
 # Paths – work directory
-PROTOCOL_DIRECTORY_NAME = "protocol"
+PROTOCOL_DIRECTORY_NAME = "records"
 PROTOCOL_FILE_EXTENSION = "wprot"
 INFO_FILE_NAME = "info.winf"
 RUN_FILE_NAME = "running.wtime"
+VACATION_DIRECTORY_NAME = "vacations"
+VACATION_FILE_EXTENSION = "wvac"
+
 # Configuration – user folder
 RC_FILE_PATH = os.path.expanduser("~/.workrc")
 

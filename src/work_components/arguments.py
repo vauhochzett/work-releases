@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+""" Argument names and the `Arguments` class. """
+
+import argparse
+import datetime as dt
+import textwrap
+from typing import Dict, List, Optional, Union
+
+NAME = "work"
+
+# Commands
+START_NAME =    "start"
+STOP_NAME =     "stop"
+CANCEL_NAME =   "cancel"
+RESUME_NAME =   "resume"
+PAUSE_NAME =    "pause"
+ADD_NAME =      "add"
+STATUS_NAMES = ["status", "s"]
+HOURS_NAMES =  ["hours", "h"]
+LIST_NAMES =   ["list",   "ls"]
+DAY_NAME =      "day"
+EDIT_NAMES =   ["edit",   "e"]
+REMOVE_NAMES = ["remove", "rm"]
+VACATION_NAME = "vacation"
+
+CONFIG_NAME	=   "config"
+REHASH_NAME =   "rehash"
+MAINTENANCE_NAMES = [CONFIG_NAME, REHASH_NAME]
+
+
+class Mode:
+	""" Definition of a 'mode', such as `work start`. """
+
+	def __init__(
+		self,
+		names: Union[str, List[str]],
+		help: Optional[str] = None,
+		description: Optional[str] = None,
+	) -> None:
+		self.names = [names] if isinstance(names, str) else names
+		self.help = help
+		self.description = description
+		self.parents: List[argparse.ArgumentParser] = []
+
+
+	def add_as_parser(self, subparsers) -> argparse.ArgumentParser:
+		"""
+		Add this mode to the subparsers action as a new mode parser and
+		return the created parser object.
+		"""
+		aliases = self.names[1:] if len(self.names) > 1 else []
+		return subparsers.add_parser(
+			self.names[0],
+			aliases=aliases,
+			help=self.help,
+			description=self.description,
+			parents=self.parents,
+		)
+
+
+	def create_fish_completion(self, all_modes: List[str]) -> str:
+		for field in ["help", "description"]:
+			if self.__dict__[field]:
+				self.__dict__[field] = self.__dict__[field].replace('"', '\\"')
+
+		# Right now, we intentionally ignore aliases.
+		return (
+			f"complete --command {NAME}"
+			f" --arguments \"{' '.join(self.names)}\""
+			f" --description \"{self.help or self.description or ''}\""
+			f" --condition \"not __fish_seen_subcommand_from {' '.join(all_modes)}\""
+		)
+
+
+MODES: Dict[str, Mode] = {
+	START_NAME: Mode(START_NAME, help="Start the protocol"),
+	STOP_NAME: Mode(STOP_NAME, help="Stop the protocol"),
+	ADD_NAME: Mode(ADD_NAME, help="Add a protocol entry"),
+	PAUSE_NAME: Mode(
+		PAUSE_NAME,
+		help="Short-hand for stop & start",
+		description=(
+			"A short-hand for stop and start. 'pause A B' runs 'stop A', then 'start B'. "
+			"The flags are passed into stop, meaning they refer to the stopped run."
+		),
+	),
+	CANCEL_NAME: Mode(CANCEL_NAME, help="Cancel the current run"),
+	RESUME_NAME: Mode(RESUME_NAME, help='Resume the last run today (undo "work stop")'),
+	STATUS_NAMES[0]: Mode(STATUS_NAMES, help="Print the current status"),
+	HOURS_NAMES[0]: Mode(HOURS_NAMES, help="Calculate hours worked"),
+	LIST_NAMES[0]: Mode(
+		LIST_NAMES,
+		help="List protocol records",
+		description=(
+			"List protocol records (by default the current day)."
+			" For other ranges use the optional arguments."
+		)
+	),
+	DAY_NAME: Mode(DAY_NAME, help="Shorthand for \"list --include-active\""),
+	EDIT_NAMES[0]: Mode(
+		EDIT_NAMES,
+		help="Edit protocol records",
+		description="Edit protocol records (by default from the current day)"
+	),
+	REMOVE_NAMES[0]: Mode(
+		REMOVE_NAMES,
+		help="Remove records from the protocol",
+		description="Remove records from the protocol (by default from the current day)"
+	),
+	VACATION_NAME: Mode(
+		VACATION_NAME,
+		help="Manage vacation days",
+		description="Manage vacation days. Default mode: --list"
+	),
+	CONFIG_NAME: Mode(CONFIG_NAME, help="Check and interact with the configuration"),
+	REHASH_NAME: Mode(REHASH_NAME, help="Recompute verification hash after manual edits"),
+}
+
+
+class Arguments:
+	""" Allows creating parsers or completions. """
+
+	@staticmethod
+	def create_argparser(version, program) -> argparse.ArgumentParser:
+		""" Create an `ArgumentParser` instance and return it. """
+
+		parser = argparse.ArgumentParser(
+			prog=NAME,
+			epilog="To find out more, check the help page of individual modes.",
+		)
+		parser.add_argument("-H", "--help-verbose", action="store_true", help="A longer help output, similar to a man page.")
+		parser.add_argument("-v", "--version", action="version", version=f"%(prog)s {version}")
+		parser.add_argument("-d", "--debug", action="store_true", help="Use a debug directory")
+		parser.add_argument("-y", "--dry-run", action="store_true", help="Only print output")
+
+		modes = parser.add_subparsers(title="modes", dest="mode")
+
+		# Shared help texts
+		date_help_text = "Either a date (such as \"12.\", \"1.1.\" or \"5.09.19\"), or any prefix of \"today\" or \"yesterday\"."
+		time_help_text = "Either a time (such as \"1:20\" or \"12:1\") or \"now\" for the current time (rounded)."
+
+		# Parent parser for optional entry fields
+
+		category_message_parent = argparse.ArgumentParser(add_help=False)
+		category_message_parent.add_argument("--category", "-c", metavar="C",
+			help="Categorize the entry. Anything is allowed, but this will be used for summarization.")
+		category_message_parent.add_argument("--message", "-m", metavar="M",
+			help="Free-text description of the entry.")
+
+		MODES[STOP_NAME].parents.append(category_message_parent)
+		MODES[ADD_NAME].parents.append(category_message_parent)
+		MODES[PAUSE_NAME].parents.append(category_message_parent)
+
+		# SINGLE TIME modes
+
+		start_mode = MODES[START_NAME].add_as_parser(modes)
+		start_mode.set_defaults(func=program.start)
+
+		stop_mode = MODES[STOP_NAME].add_as_parser(modes)
+		stop_mode.set_defaults(func=program.stop)
+
+		# start / stop have a single time argument
+		for single_time_mode in [start_mode, stop_mode]:
+			single_time_mode.add_argument("time", metavar="TIME", help=time_help_text)
+
+		# DOUBLE TIME modes
+
+		add_mode = MODES[ADD_NAME].add_as_parser(modes)
+		add_mode.set_defaults(func=program.add)
+		add_mode.add_argument("--date", "-d", metavar="DATE", help=date_help_text)
+
+		pause_mode = MODES[PAUSE_NAME].add_as_parser(modes)
+		pause_mode.set_defaults(func=program.pause)
+
+		# add / pause have two time arguments
+		for double_time_mode in [add_mode, pause_mode]:
+			double_time_mode.add_argument("time_from", metavar="TIME", help="Start time. " + time_help_text)
+			double_time_mode.add_argument("time_to", metavar="TIME", help="End time. " + time_help_text)
+
+		# STATE dependent modes
+
+		cancel_mode =MODES[CANCEL_NAME].add_as_parser(modes)
+		cancel_mode.set_defaults(func=program.cancel)
+
+		resume_mode = MODES[RESUME_NAME].add_as_parser(modes)
+		resume_mode.set_defaults(func=program.resume)
+
+		status_mode = MODES[STATUS_NAMES[0]].add_as_parser(modes)
+		status_mode.set_defaults(func=program.status)
+		status_mode.add_argument("--oneline", "-o", action="store_true", help="Print status in one line.")
+
+		hours_mode = MODES[HOURS_NAMES[0]].add_as_parser(modes)
+		hours_mode.set_defaults(func=program.hours)
+		hours_mode.add_argument("--workday", "-d", action="store_true", dest="h_workday",
+			help="Also show the end time of a complete workday with respect to the week balance.")
+		hours_mode.add_argument("--balance", "-b", action="store_true", dest="h_balance",
+			help="Also show the current week balance, including all hours worked today.")
+		hours_mode.add_argument("--until", "-u", metavar="T", dest="h_until",
+			help="Also show the hours that will have been worked at the given time.")
+		hours_target = hours_mode.add_mutually_exclusive_group()
+		target_arg_help_text_stub = "Also show the end time for "
+		hours_target.add_argument("--target", "-t", metavar="H", dest="h_target", type=float,
+			help=target_arg_help_text_stub + "a workday of the specified length in hours")
+		hours_target.add_argument("--eight", "-8", action="store_const", dest="h_target", const=8,
+			help=target_arg_help_text_stub + "an 8 hour day (equivalent to --target 8).")
+		hours_mode.add_argument("--no-pause", "-n", action="store_true", dest="h_no_pause",
+			help="Do not assume a pause when calculating the \"time finished\".")
+
+		# PROTOCOL interaction modes
+
+		list_mode = MODES[LIST_NAMES[0]].add_as_parser(modes)
+		list_mode.set_defaults(func=program.list_entries)
+		list_mode_modes = list_mode.add_mutually_exclusive_group()
+		list_mode_modes.add_argument("--date", "-d", metavar="DATE", help=date_help_text)
+		list_mode_modes.add_argument("--yesterday", "-1", action="store_const", dest="date",
+			const="yesterday", help="Short-hand for --date yesterday.")
+		list_mode_modes.add_argument("--day", "-y", metavar="DAY",
+			help="A weekday (full or abbreviated), such as \"Mon\", \"su\" or \"wednesday\".")
+		list_mode_modes.add_argument("--period", "-p", metavar="DATE", nargs=2, help="List a specified period.")
+		list_mode_modes.add_argument("--week", "-w", action="store_true", help="List the current week.")
+		list_mode_modes.add_argument("--month", "-m", action="store_true", help="List the current month.")
+		list_mode.add_argument("--list-empty", "-e", action="store_true", help="Include empty days.")
+		list_mode.add_argument("--include-active", "-i", action="store_true", help="Include the active run.")
+		list_mode.add_argument("--with-breaks", "-b", action="store_true", help="Also show break lengths.")
+		list_mode.add_argument("--only-time", "-t", action="store_true",
+			help="Only show record times and omit all optional record attributes.")
+
+		day_mode = MODES[DAY_NAME].add_as_parser(modes)
+		day_mode.set_defaults(func=program.day)
+
+		edit_mode = MODES[EDIT_NAMES[0]].add_as_parser(modes)
+		edit_mode.set_defaults(func=program.edit)
+
+		remove_mode = MODES[REMOVE_NAMES[0]].add_as_parser(modes)
+		remove_mode.set_defaults(func=program.remove)
+
+		for manipulation_mode in [edit_mode, remove_mode]:
+			manipulation_mode.add_argument("--date", "-d", metavar="DATE", help=date_help_text)
+
+		# VACATION management
+
+		vacation_mode = MODES[VACATION_NAME].add_as_parser(modes)
+		vacation_mode.set_defaults(func=program.manage_vacation)
+		vacation_mode_modes = vacation_mode.add_mutually_exclusive_group()
+		vacation_mode_modes.add_argument("--add", metavar="DATE", help=date_help_text)
+		vacation_mode_modes.add_argument("--remove", metavar="DATE", help=date_help_text)
+		vacation_mode_modes.add_argument("--list", metavar="YEAR", type=int, nargs="?",
+			const=dt.date.today().year, help="Which year to list (default: current year)")
+
+		# MAINTENANCE modes
+
+		config_mode = MODES[CONFIG_NAME].add_as_parser(modes)
+		config_mode.set_defaults(func=program.config)
+		config_mode_modes = config_mode.add_mutually_exclusive_group()
+		config_mode_modes.add_argument("--path", "-p", action="store_true",
+			help="Default mode: Print the path of the runtime configuration file.")
+		config_mode_modes.add_argument("--create", "-c", action="store_true",
+			help="Create a default runtime configuration with all currently active options.")
+		config_mode_modes.add_argument("--expected", "-e", action="store_true",
+			help="Print the contents of an expected runtime configuration file.")
+		config_mode_modes.add_argument("--see", "-s", choices=["dir", "holidays", "autopause"],
+			help="Check how work is configured (see --help for options).")
+
+		rehash_mode = MODES[REHASH_NAME].add_as_parser(modes)
+		rehash_mode.set_defaults(func=program.rehash)
+
+		return parser
+
+	@staticmethod
+	def print_verbose_help(parser: argparse.ArgumentParser) -> None:
+		""" Print the parser's help with more detailed help below it. """
+
+		parser.print_help()
+
+		two_spaces: str = " " * 2
+		fill = lambda s: textwrap.fill(
+			s,
+			width=80,
+			initial_indent=two_spaces,
+			subsequent_indent=two_spaces,
+			replace_whitespace=False,
+			drop_whitespace=False,
+		)
+		new_epilog = lambda t, c: "\n\n" + t + ":\n" + "\n".join(map(fill, c))
+
+		print(
+			new_epilog(
+				t="rounding",
+				c=[
+					"Times are rounded in your favor, to the next full 15 minutes, when"
+						" you enter 'now' instead of an exact time. For example:",
+					"- 'work start now' at 10:14 starts at 10:00",
+					"- 'work stop now' at  19:01 stops at  19:15",
+				]
+			)
+			+ new_epilog(
+				t="expected hours",
+				c=[
+					"For some sub-functions (mainly status and hours), you will be nudged to work "
+						"no more, but also no less, than the expected hours. By default, work will "
+						"expect 8 hours for every workday (Mon–Fri). Two ways exist to define days "
+						"where less hours should be expected:",
+					"- holidays: In the RC file, you can define days as \"reduced_hour_days\"",
+					"- vacation: Use work vacation --add to add vacation days (expect 0 hours)"
+				]
+			)
+			+ new_epilog(
+				t="balance",
+				c=[
+					"Based on the expected hours and the time worked, two balances are "
+						"calculated:",
+					"1) Week balance (shown in status): Total over-/undertime "
+						"accumulated over the current week (starting Monday), up to "
+						"the day before today.",
+					"2) Current balance (shown in hours --balance): This shows "
+						"the hours you need to work that day and how many are remaining."
+				]
+			)
+		)

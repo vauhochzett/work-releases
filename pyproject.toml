@@ -1,0 +1,21 @@
+[tool.poetry]
+name = "work"
+version = "0.9"
+description = "Manual time tracking via a CLI that works similarly to git."
+authors = ["Valentin <noemail@example.com>"]
+packages = [
+    { include = "work.py", from = "src" },
+    { include = "work_components", from = "src" },
+]
+
+[tool.poetry.scripts]
+work = "work:main"
+
+[tool.poetry.dependencies]
+python = "^3.8"
+
+[tool.poetry.dev-dependencies]
+
+[build-system]
+requires = ["poetry-core>=1.0.0"]
+build-backend = "poetry.core.masonry.api"

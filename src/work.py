@@ -1,55 +1,37 @@
 #!/usr/bin/env python3
-# encoding=utf-8
 
-""" The work time protocol app tracks working hours in an interaction model similar to git. """
+""" The work time log app tracks working hours in an interaction model similar to git. """
 
-import sys
-assert sys.version_info >= (3, 6)
-
-import argparse
-import csv
 import datetime as dt
-from enum import Enum
-import hashlib
-import math
-import os
 import re
-import time
+import sys
+from enum import Enum
+from typing import Dict, List, Optional, Set, Tuple
 
-from typing import Dict, List, Optional, Tuple
+from work_components import util
+from work_components.arguments import (
+	Arguments,
+	ADD_NAME,
+	MAINTENANCE_NAMES,
+	PAUSE_NAME,
+	START_NAME,
+	STOP_NAME,
+)
+from work_components.consts import DIRECTORY, DIRECTORY_DEBUG
+from work_components.container import ProtocolMeta, Record
+from work_components.rc_dao import RC
+from work_components.vacation_dao import VacationFile
+from work_components.work_dao import WorkDao
 
-from components import util
-from components.consts import DIRECTORY, DIRECTORY_DEBUG
-from components.container import Record, ProtocolMeta
-from components.work_dao import WorkDao
-from components.rc_dao import RC
+assert sys.version_info >= (3, 8)
 
 
-VERSION = 0.8
-NAME = "work"
+VERSION:str = "0.9"
 
 # Formats
 TIME_FORMAT = "%H:%M"
 DATE_FORMAT = "%d.%m.%Y"
 DATE_FORMAT_FULL = "%A, " + DATE_FORMAT
-
-# Commands
-START_NAME =    "start"
-STOP_NAME =     "stop"
-CANCEL_NAME =   "cancel"
-RESTART_NAME =  "restart"
-PAUSE_NAME =    "pause"
-ADD_NAME =      "add"
-STATUS_NAMES = ["status", "s"]
-HOURS_NAMES =  ["hours", "h"]
-LIST_NAMES =   ["list",   "ls"]
-EDIT_NAMES =   ["edit",   "e"]
-REMOVE_NAMES = ["remove", "rm"]
-
-REHASH_NAME =   "rehash"
-SEE_NAME    =   "see"
-RC_NAME	    =   "rc"
-MAINTENANCE_NAMES = [REHASH_NAME, SEE_NAME, RC_NAME]
 
 
 class RoundingMode(Enum):
@@ -65,143 +47,60 @@ class Work(object):
 		self.configuration:RC = None
 
 
-	def _reinit(self, base_dir:str, load_rc:bool) -> None:
+	def _reinit(self, base_dir:str) -> None:
 		""" Connect the DAO and load the RC """
 
 		# Connect the DAO
 		self.dao = WorkDao(base_dir)
 
 		# Load configuration
-		if load_rc:
-			self.configuration = RC.load_rc()
-			self.verify_configuration()
+		self.configuration = RC.load_rc()
+		self.verify_configuration()
 
 
 	def main(self) -> None:
-		parser = argparse.ArgumentParser(prog=NAME)
-		parser.add_argument("--version", "-v", action="version", version="%(prog)s " + str(VERSION))
-		parser.add_argument("--debug", "-d", action="store_true", help="Use a debug directory")
-		parser.add_argument("--dry-run", "-y", action="store_true", help="Only print output")
+		""" Main program flow. """
 
-		modes = parser.add_subparsers(title="modes", dest="mode")
-
-		# Shared help texts
-		date_help_text = "Either a date (such as \"12.\", \"1.1.\" or \"5.09.19\"), or either \"today\" or \"yesterday\"."
-		time_help_text = "Either a time (such as \"1:20\" or \"12:1\") or \"now\" for the current time (rounded)."
-
-		# SINGLE TIME modes
-
-		start_mode = modes.add_parser(START_NAME, help="Start the protocol")
-		start_mode.set_defaults(func=self.start)
-
-		stop_mode = modes.add_parser(STOP_NAME, help="Stop the protocol")
-		stop_mode.set_defaults(func=self.stop)
-
-		# start / stop have a single time argument
-		for single_time_mode in [start_mode, stop_mode]:
-			single_time_mode.add_argument("time", metavar="TIME", help=time_help_text)
-
-		# DOUBLE TIME modes
-
-		add_mode = modes.add_parser(ADD_NAME, help="Add a protocol entry")
-		add_mode.set_defaults(func=self.add)
-		add_mode.add_argument("--date", "-d", metavar="DATE", help=date_help_text)
-
-		pause_mode = modes.add_parser(PAUSE_NAME, help="Conveniently add a pause.")
-		pause_mode.set_defaults(func=self.pause)
-
-		# add / pause have two time arguments
-		for double_time_mode in [add_mode, pause_mode]:
-			double_time_mode.add_argument("time_from", metavar="TIME", help="Start time. " + time_help_text)
-			double_time_mode.add_argument("time_to", metavar="TIME", help="End time. " + time_help_text)
-
-		# STATE dependent modes
-
-		cancel_mode = modes.add_parser(CANCEL_NAME, help="Cancel the current run")
-		cancel_mode.set_defaults(func=self.cancel)
-
-		restart_mode = modes.add_parser(RESTART_NAME, help="Restart the last run today")
-		restart_mode.set_defaults(func=self.restart)
-
-		status_mode = modes.add_parser(STATUS_NAMES[0], aliases=STATUS_NAMES[1:], help="Print the current status")
-		status_mode.set_defaults(func=self.status)
-		status_mode.add_argument("--oneline", "-o", action="store_true", help="Print status in one line.")
-
-		hours_mode = modes.add_parser(HOURS_NAMES[0], aliases=HOURS_NAMES[1:], help="Calculate hours worked")
-		hours_mode.set_defaults(func=self.hours)
-		hours_mode.add_argument("--workday", "-d", action="store_true", dest="h_workday",
-			help="Also show the end time of a complete workday with respect to the week balance.")
-		hours_mode.add_argument("--balance", "-b", action="store_true", dest="h_balance",
-			help="Also show the current week balance, including all hours worked today.")
-		hours_mode.add_argument("--until", "-u", metavar="TIME", dest="h_until",
-			help="Also show the hours that will have been worked at the given time.")
-		hours_target = hours_mode.add_mutually_exclusive_group()
-		target_arg_help_text_stub = "Also show the end time for "
-		hours_target.add_argument("--target", "-t", metavar="H", dest="h_target", type=int,
-			help="Default. " + target_arg_help_text_stub + "a workday of the specified length")
-		hours_target.add_argument("--eight", "-8", action="store_const", dest="h_target", const=8,
-			help=target_arg_help_text_stub + "an 8 hour day (equivalent to --target 8).")
-		hours_mode.add_argument("--no-pause", "-n", action="store_true", dest="h_no_pause",
-			help="Do not assume a pause when calculating the \"time finished\".")
-
-		# PROTOCOL interaction modes
-
-		list_mode = modes.add_parser(LIST_NAMES[0], aliases=LIST_NAMES[1:], help="List protocol entries")
-		list_mode.set_defaults(func=self.list_entries)
-		list_mode_modes = list_mode.add_mutually_exclusive_group()
-		list_mode_modes.add_argument("--date", "-t", metavar="DATE", help="Default: Today. " + date_help_text)
-		list_mode_modes.add_argument("--day", "-d", metavar="DAY",
-			help="A weekday (full or abbreviated), such as \"Mon\", \"su\" or \"wednesday\".")
-		list_mode_modes.add_argument("--period", "-p", metavar="DATE", nargs=2, help="List a specified period.")
-		list_mode_modes.add_argument("--week", "-w", action="store_true", help="List the current week.")
-		list_mode_modes.add_argument("--month", "-m", action="store_true", help="List the current month.")
-		list_mode.add_argument("--list-empty", "-e", action="store_true", help="Include empty days.")
-		list_mode.add_argument("--include-active", "-i", action="store_true", help="Include the active run.")
-
-		day_mode = modes.add_parser("day", help="Shorthand for list --include_active")
-		day_mode.set_defaults(func=self.day)
-
-		edit_mode = modes.add_parser(EDIT_NAMES[0], aliases=EDIT_NAMES[1:], help="Edit the protocol")
-		edit_mode.set_defaults(func=self.edit)
-
-		remove_mode = modes.add_parser(REMOVE_NAMES[0], aliases=REMOVE_NAMES[1:], help="Remove records from the protocol")
-		remove_mode.set_defaults(func=self.remove)
-
-		for manipulation_mode in [edit_mode, remove_mode]:
-			manipulation_mode.add_argument("--date", "-d", metavar="DATE", help=date_help_text)
-
-		# MAINTENANCE modes
-
-		rehash_mode = modes.add_parser(REHASH_NAME, help="Recompute the info file after manual edits.")
-		rehash_mode.set_defaults(func=self.rehash)
-
-		see_mode = modes.add_parser(SEE_NAME, help="See protocol info")
-		see_mode.set_defaults(func=self.see)
-		see_mode.add_argument("s_target", choices=["dir", "holidays", "autopause"], help="What to see")
-
-		rc_mode = modes.add_parser(RC_NAME, help="Interface to the runtime configuration file")
-		rc_mode.set_defaults(func=self.rc)
-		rc_mode_modes = rc_mode.add_mutually_exclusive_group()
-		rc_mode_modes.add_argument("--path", "-p", action="store_true",
-			help="Default mode: Print the path of the runtime configuration file.")
-		rc_mode_modes.add_argument("--create", "-c", action="store_true",
-			help="Create a default runtime configuration with all currently active options.")
-
+		# Argument parsing
+		parser = Arguments.create_argparser(version=VERSION, program=self)
 		args = parser.parse_args()
 
-		# For lack of a required flag
+		if args.help_verbose:
+			Arguments.print_verbose_help(parser)
+			sys.exit(0)
+
+		# For lack of a required=True argument
 		if args.mode is None:
-			parser.print_usage()
+			parser.print_help()
 			sys.exit(2)
 
 		if args.dry_run:
 			print(">>> Dry run: Only output <<<")
 
 		try:
-			# Connect DAO with normal or debug dir and, if not in RC mode, load RC file
-			base_dir = DIRECTORY if not args.debug else DIRECTORY_DEBUG
-			load_rc = args.mode != RC_NAME
-			self._reinit(base_dir=base_dir, load_rc=load_rc)
+			# Connect DAO with normal or debug dir and load RC file
+			self.base_dir = DIRECTORY if not args.debug else DIRECTORY_DEBUG
+			self._reinit(base_dir=self.base_dir)
+
+			# <MIGRATE-v2-to-v3> functionality. To be removed!
+			if self.dao.ifile_protocol_version == 2:
+				print("Protocol version 2 detected – migrating...")
+				self.dao.migrate()
+				self.dao.update_info_file()
+
+				print("""
+               ___        __  __                   _____
+      _   __  |__ \       \ \ \ \         _   __  |__  /
+     | | / /  __/ /        \ \ \ \       | | / /   /_ <
+     | |/ /  / __/         / / / /       | |/ /  ___/ /
+     |___/  /____/        /_/ /_/        |___/  /____/
+
+             <welcome to the next generation>
+
+				""")
+
+				print("Protocol upgraded to version 3! Please try again.")
+				sys.exit(1)
 
 			# Only verify the protocol and state for non-maintenance modes
 			if args.mode not in MAINTENANCE_NAMES:
@@ -222,7 +121,7 @@ class Work(object):
 				raise err
 
 			# Normal mode: In case of an exception, print the message and exit.
-			print(Color.color("ERROR", Color.RED) + ": {}".format(err))
+			print(f"{Color.color('ERROR', Color.RED)}: {err}")
 			sys.exit(1)
 
 
@@ -237,14 +136,14 @@ class Work(object):
 			return
 
 		# Forgot to stop a run: Run is active, but start date is not today
-		print("Invalid state detected! A run started at {} is still active.\n".format(self._readable_dt(active_start)))
+		print(f"Invalid state detected! A run started at {self._readable_dt(active_start)} is still active.\n")
 
 		# Read input, strip and lower
 		user_says:str = input(
 			"To add to protocol, enter an end time (%H:%M). Cancel the run with \"cancel\", abort with \"abort\":\n"
 		).strip().lower()
 
-		if user_says == "abort":
+		if user_says == "abort" or not user_says:
 			print("Aborted")
 			sys.exit(1)
 		elif user_says == "cancel":
@@ -253,9 +152,11 @@ class Work(object):
 			# If the string is not parseable, this will raise an exception
 			parsed_time:dt.time = self.parse_time_str(user_says)
 			end_time:dt.datetime = dt.datetime.combine(active_start, parsed_time)
-			self._stop(end_time=end_time)
+			category: str = input("Category? (leave empty for none): ")
+			message: str = input("Message?  (leave empty for none): ")
+			self._stop(end_time=end_time, category=category, message=message)
 
-		print("\nState fixed. Please re-try.")
+		print("\nState fixed. Please retry.")
 		sys.exit(1)
 
 
@@ -293,10 +194,15 @@ class Work(object):
 	def get_single_time(self, args) -> dt.datetime:
 		""" Resolve the single time argument (start, stop). """
 
+		if args.mode not in [START_NAME, STOP_NAME]:
+			raise ValueError("Expecting start or stop mode!")
+
 		time_arg = args.time
 		# start and stop do not allow a date other than today
 		baseline_date:dt.date = dt.date.today()
-		rounding_mode:RoundingMode = self.get_rounding_mode(args)
+		rounding_mode:RoundingMode = RoundingMode.DOWN
+		if args.mode == STOP_NAME:
+			rounding_mode = RoundingMode.UP
 
 		single_time:dt.datetime = self.resolve_time_argument(
 			argument=time_arg, baseline_date=baseline_date, rounding_mode=rounding_mode)
@@ -307,14 +213,25 @@ class Work(object):
 	def get_time_from_and_to(self, args, baseline_date:dt.date) -> Tuple[dt.datetime, dt.datetime]:
 		""" Resolve the from and to time arguments. """
 
-		time_from_arg = args.time_from
-		time_to_arg = args.time_to
-		rounding_mode:RoundingMode = self.get_rounding_mode(args)
+		if args.mode not in [ADD_NAME, PAUSE_NAME]:
+			raise ValueError("Expecting add or pause mode!")
+
+		from_rounding_mode:RoundingMode = RoundingMode.NONE
+		to_rounding_mode:RoundingMode = RoundingMode.NONE
+		if args.mode == PAUSE_NAME:
+			from_rounding_mode = RoundingMode.DOWN
+			to_rounding_mode = RoundingMode.UP
 
 		time_from:dt.datetime = self.resolve_time_argument(
-			argument=time_from_arg, baseline_date=baseline_date, rounding_mode=rounding_mode)
+			argument=args.time_from,
+			baseline_date=baseline_date,
+			rounding_mode=from_rounding_mode
+		)
 		time_to:dt.datetime = self.resolve_time_argument(
-			argument=time_to_arg, baseline_date=baseline_date, rounding_mode=rounding_mode)
+			argument=args.time_to,
+			baseline_date=baseline_date,
+			rounding_mode=to_rounding_mode
+		)
 
 		return (time_from, time_to)
 
@@ -367,7 +284,7 @@ class Work(object):
 		"""
 
 		if buckets is not None and (buckets < 1 or buckets > 60):
-			raise ValueError("buckets expected to be in range [1, 60]; got: {}".format(buckets))
+			raise ValueError(f"buckets expected to be in range [1, 60]; got: {buckets}")
 
 		modulo_min = baseline_datetime.minute % buckets
 
@@ -409,9 +326,9 @@ class Work(object):
 	def resolve_date_argument(self, argument: str) -> dt.date:
 		""" Parse the input to the date argument. """
 
-		if argument == "today":
+		if "today".startswith(argument):
 			return dt.date.today()
-		elif argument == "yesterday":
+		elif "yesterday".startswith(argument):
 			return dt.date.today() - dt.timedelta(days=1)
 
 		return self.parse_date_str(argument)
@@ -448,35 +365,32 @@ class Work(object):
 		return dt.date(year=year, month=month, day=day)
 
 
-	def get_rounding_mode(self, args) -> RoundingMode:
-		""" Evaluate the args to find the required rounding mode. """
-		if args.mode == START_NAME:
-			return RoundingMode.DOWN
-		elif args.mode == STOP_NAME:
-			return RoundingMode.UP
-		else:
-			return RoundingMode.NONE
-
-
 	def resolve_day_argument(self, argument:str) -> dt.date:
-		days = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+		today:dt.date = dt.date.today()
+		last_seven_days:List[dt.date] = self._get_period(period_start=today-dt.timedelta(days=6), period_end=today)
+		indices:List[int] = [d.weekday() for d in last_seven_days]
+		day_names:List[str] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+		# Build a list of the last seven weekday names in the order they appeared (ending today).
+		day_names = [day_names[i] for i in indices]
+
 		match:Tuple[int, float] = (0, 0.0)
 		argument = argument.lower()
-		for day_name in days:
+		for day_name in day_names:
 			# Full match
 			if argument == day_name:
-				match = (days.index(day_name), 1.0)
+				match = (day_names.index(day_name), 1.0)
 				break
 			# Partial match, e. g. "mon" for "monday" -> 50 %
 			elif day_name.startswith(argument):
 				new_match = len(day_name) / len(argument)
 				if new_match > match[1]:
-					match = (days.index(day_name), new_match)
+					match = (day_names.index(day_name), new_match)
 		if match[1] == 0.0:
 			raise ValueError("Given argument does not match anything")
 
+		# Match with weekday with same index
 		day_index = match[0]
-		return self._containing_week(dt.date.today())[day_index]
+		return last_seven_days[day_index]
 
 
 	### Modes ###
@@ -487,8 +401,24 @@ class Work(object):
 	def start(self, args) -> None:
 		"""	Start the protocol based on the given arguments. """
 
-		start_time = self.get_single_time(args)
+		start_time:dt.datetime = self.get_single_time(args)
 		self._start(start_time=start_time, dry_run=args.dry_run)
+
+
+	def ensure_valid_start_time(self, start_time:dt.datetime, action:str ="start protocol", time_desc:str = "starting time") -> None:
+		""" Check if a run could be started with the given start time.
+		Raises `InvalidOperationWarning` if not. """
+
+		if self.dao.has_entry(start_time=start_time):
+			raise InvalidOperationWarning.cant(action, f"an existing protocol entry overlaps with the specified {time_desc}")
+
+		if start_time.date() != dt.date.today():
+			raise InvalidOperationWarning.cant(action, f"{time_desc} needs to be today")
+
+		# Allows starting only a few minutes early
+		m:float = 10
+		if start_time > (dt.datetime.now() + dt.timedelta(minutes=m)):
+			raise InvalidOperationWarning.cant(action, f"{time_desc} may not be more than {m} minutes in the future")
 
 
 	def _start(self, start_time:dt.datetime, dry_run:bool = False) -> None:
@@ -497,21 +427,12 @@ class Work(object):
 		if self.dao.run_active():
 			raise InvalidOperationWarning.cant("start protocol", "a run is still active")
 
-		if self.dao.has_entry(start_time=start_time):
-			raise InvalidOperationWarning.cant("start protocol", "an existing protocol entry overlaps with the specified time")
-
-		if start_time.date() != dt.date.today():
-			raise InvalidOperationWarning.cant("start protocol", "starting time needs to be today")
-
-		# Allows starting only a few minutes early
-		m:float = 10
-		if start_time > (dt.datetime.now() + dt.timedelta(minutes=m)):
-			raise InvalidOperationWarning.cant("start protocol", "starting time may not be more than %s minutes in the future" % m)
+		self.ensure_valid_start_time(start_time=start_time)
 
 		if not dry_run:
 			self.dao.start_run(start_time)
 
-		print("Started work at {}".format(self._readable_dt(start_time)))
+		print(f"Started work at {self._readable_dt(start_time)}")
 
 
 	# stop #
@@ -519,10 +440,23 @@ class Work(object):
 	def stop(self, args) -> None:
 		""" Stop the protocol based on the given arguments. """
 		end_time:dt.datetime = self.get_single_time(args)
-		self._stop(end_time=end_time, check_autopause=True, dry_run=args.dry_run)
+		self._stop(
+			end_time=end_time,
+			category=args.category,
+			message=args.message,
+			check_autopause=True,
+			dry_run=args.dry_run
+		)
 
 
-	def _stop(self, end_time:dt.datetime, check_autopause:bool = False, dry_run:bool = False) -> None:
+	def _stop(
+		self,
+		end_time: dt.datetime,
+		category: str,
+		message: str,
+		check_autopause: bool = False,
+		dry_run: bool = False
+	) -> None:
 		""" Stop the protocol with the given end time. """
 
 		start_time:Optional[dt.datetime] = self.dao.get_start_time()
@@ -542,9 +476,9 @@ class Work(object):
 
 		# Preconditions met: Run can be stopped.
 		if not dry_run:
-			self.dao.stop_run(end_time)
+			self.dao.stop_run(end_time=end_time, category=category, message=message)
 
-		print("Stopped work at {}".format(self._readable_dt(end_time)))
+		print(f"Stopped work at {self._readable_dt(end_time)}")
 
 
 	def _autopause(self, start_time:dt.datetime, end_time:dt.datetime, dry_run:bool = False) -> None:
@@ -566,21 +500,18 @@ class Work(object):
 			autopause=Record(start=pause_start, end=pause_end)):
 			return
 
-		now:dt.datetime = self._dt_now_stripped()
-		readable_pause_times:Tuple[str, str] = self.configuration.get_autopause_times_strf(TIME_FORMAT)
-
-		# Condition 3: Pause lies in the past
-		if pause_end >= now:
-			print("Autopause from %s to %s was not added – pause lies in the future!" % readable_pause_times)
-			return
+		raise NotImplementedError("Not implemented: autopause is currently broken and will probably be removed.")
 
 		self._pause(pause_start=pause_start, pause_end=pause_end, dry_run=dry_run)
 
+		readable_pause_times:Tuple[str, str] = self.configuration.get_autopause_times_strf(TIME_FORMAT)
 		print("Added autopause from %s to %s. (Disable this function in the RC file.)" % readable_pause_times)
 
 
 	def _autopause_affects_slot(self, slot:Record, autopause:Record) -> bool:
-		""" Checks whether the given autopause would be triggered by the given slot. """
+		""" Checks whether the given autopause would be triggered by the given slot.
+		Assumes that slot and autopause are on the same day and do not span multiple dates. """
+
 		# Condition: Run started 15+ min before pause and ended 15+ min after it
 		expected_delta:dt.timedelta = dt.timedelta(minutes=15)
 		return ((slot.start + expected_delta) <= autopause.start
@@ -604,7 +535,12 @@ class Work(object):
 			return
 
 		if not args.dry_run:
-			self.dao.add_protocol_entry(start_time=start_time, end_time=end_time)
+			self.dao.add_protocol_entry(
+				start_time=start_time,
+				end_time=end_time,
+				category=args.category,
+				message=args.message
+			)
 
 		# Expectation: Start and end lie on the same day
 		print("Added a protocol entry from {} to {} {}".format(
@@ -626,7 +562,7 @@ class Work(object):
 
 		if end_time < start_time:
 			raise InvalidOperationWarning.cant(operation,
-				"requested end time is before the start time {}".format(self._readable_dt(start_time)))
+				f"requested end time is before the start time {self._readable_dt(start_time)}")
 
 		if self.dao.has_entry(start_time=start_time, end_time=end_time):
 			raise InvalidOperationWarning.cant(operation,
@@ -642,11 +578,28 @@ class Work(object):
 		pause_end:dt.datetime
 		pause_start, pause_end = self.get_time_from_and_to(args, dt.date.today())
 
-		self._pause(pause_start=pause_start, pause_end=pause_end, dry_run=args.dry_run)
+		self._pause(
+			pause_start=pause_start,
+			pause_end=pause_end,
+			category=args.category,
+			message=args.message,
+			dry_run=args.dry_run
+		)
 
 
-	def _pause(self, pause_start:dt.datetime, pause_end:dt.datetime, dry_run:bool):
-		""" Add a pause based on the given times. """
+	def _pause(
+		self,
+		pause_start: dt.datetime,
+		pause_end: dt.datetime,
+		category: str,
+		message: str,
+		dry_run: bool
+	):
+		"""
+		Add a pause based on the given times.
+
+		`category` and `message` will be added to the stopped run.
+		"""
 
 		if not self.dao.run_active():
 			raise InvalidOperationWarning.cant("add pause", "no run is currently active")
@@ -654,8 +607,7 @@ class Work(object):
 		if pause_start >= pause_end:
 			raise InvalidOperationWarning.cant("add pause", "specified pause start needs to lie before the pause end")
 
-		if pause_end > self._dt_now_stripped():
-			raise InvalidOperationWarning.cant("add pause", "pause lies in the future")
+		self.ensure_valid_start_time(start_time=pause_end, action="add pause", time_desc="pause end")
 
 		if dry_run:
 			print("Would stop the current run at {} and restart work at {}".format(
@@ -665,7 +617,12 @@ class Work(object):
 			return
 
 		# Stop at the beginning of the pause, restart at the end of the pause
-		self._stop(end_time=pause_start, dry_run=dry_run)
+		self._stop(
+			end_time=pause_start,
+			category=category,
+			message=message,
+			dry_run=dry_run,
+		)
 		self._start(start_time=pause_end, dry_run=dry_run)
 
 
@@ -682,26 +639,26 @@ class Work(object):
 			print("Run cancelled")
 
 
-	# restart #
+	# resume #
 
-	def restart(self, args) -> None:
-		""" Restarts the last run. """
+	def resume(self, args) -> None:
+		""" Resumes the last run. """
 		
 		if self.dao.run_active():
-			raise InvalidOperationWarning.cant("restart run", "a run is currently active")
+			raise InvalidOperationWarning.cant("resume run", "a run is currently active")
 
 		protocol:ProtocolMeta = self.dao.get_container(dt.date.today())
 		records_today:List[Record] = protocol.get_entries()
 
 		if not records_today:
-			raise InvalidOperationWarning.cant("restart run", "no records stored for today")
+			raise InvalidOperationWarning.cant("resume run", "no records stored for today")
 
 		last_today:Record = records_today[-1]
 		if not args.dry_run:
 			protocol.remove(record=last_today)
 			self.dao.update_info_file()
 
-		print("Protocol entry {} removed. Restarting...".format(last_today.strf(TIME_FORMAT)))
+		print(f"Protocol entry {last_today.strftime(TIME_FORMAT)} removed. Resuming...")
 		self._start(start_time=last_today.start, dry_run=args.dry_run)
 
 
@@ -718,6 +675,11 @@ class Work(object):
 
 		if active_start is None:
 			output = "Inactive"
+		elif active_start > dt.datetime.now():
+			output = (
+				Color.color("Scheduled", Color.BLUE)
+				+ f" to start work at {self._readable_dt(active_start)}"
+			)
 		else:
 			output = Color.color("Active", Color.BLUE) + " since {} ({})".format(
 				self._readable_dt(active_start),
@@ -729,14 +691,18 @@ class Work(object):
 			return
 
 		total_minutes_worked = minutes_protocol + minutes_active_run
+		entries_today:List[Record] = self.dao.get_entries_date(today)
 		output += "\n> " + self._timedelta_str(total_minutes_worked) + " worked until now – "
 		if minutes_protocol > 0:
-			num:int = len(self.dao.get_entries_date(today))
+			num:int = len(entries_today)
 			output += "{} {} on record".format(num, "entry" if num == 1 else "entries")
 		else:
 			output += "nothing on record"
+		if entries_today:
+			# We assume the entries are sorted by time in ascending order.
+			output += f"\n> Last entry ends at {entries_today[-1].end.strftime('%H:%M')}"
 
-		new_section = lambda s: "\n\n{}:".format(s)
+		new_section = lambda s: f"\n\n{s}:"
 		new_section_line = lambda: "\n\t"
 
 		# How many hours are we expected to work?
@@ -788,18 +754,12 @@ class Work(object):
 		""" Print the hours worked until a specified time or related things. """
 
 		today:dt.date = dt.date.today()
+		start_time: Optional[dt.datetime] = self.dao.get_start_time()
 		minutes_logged, minutes_active_run = self._total_minutes_worked_today()
-		total_minutes_worked = sum([minutes_logged, minutes_active_run])
+		total_minutes_worked:float = minutes_logged + minutes_active_run
 		new_section = lambda: "\n> "
 
-		output:str = "{} on record, {} active run".format(
-			self._timedelta_str(minutes_logged), self._timedelta_str(minutes_active_run))
-
-		# If get_start_time() returns None, no run is active. Then we assume we would start a run now.
-		prospective_start:dt.datetime = self.dao.get_start_time() or self._dt_now_stripped()
-
-		# Determine if a pause falls into the covered time frame:
-		# 1) pause configured, and 2) pause starts within time frame
+		# Get the configured autopause for later.
 		autopause:Optional[Record] = None
 		if self.configuration.autopause is not None:
 			pause_start:dt.datetime
@@ -807,14 +767,40 @@ class Work(object):
 			pause_start, pause_end = self.configuration.get_autopause_times_today()
 			autopause = Record(start=pause_start, end=pause_end)
 
-			# Ignore pause if requested by user
+			# Ignore pause if requested by user (we just pretend that no autopause is set)
 			if args.h_no_pause:
 				autopause = None
 
-		## Optional modes
-
 		# Track if the autopause has been considered (pro tip: lists are mutable)
 		autopause_considered:List[bool] = [False]
+
+		# Check if active run overlaps an autopause
+		message_end: str = ""
+		if start_time and autopause and self._autopause_affects_slot(
+			slot=Record(start=start_time, end=self._dt_now_stripped()),
+			autopause=autopause
+		):
+			minutes_active_run -= autopause.get_minutes()
+			autopause_considered[0] = True
+			message_end = "*"
+
+		output:str = "{} on record, {} active run{}".format(
+			self._timedelta_str(minutes_logged),
+			self._timedelta_str(minutes_active_run),
+			message_end
+		)
+
+		# If start_time is None, no run is active. Then we assume we would start a run now.
+		prospective_start:dt.datetime = (
+			start_time or
+			self.resolve_time_argument(
+				argument="now",
+				baseline_date=dt.date.today(),
+				rounding_mode=RoundingMode.DOWN,
+			)
+		)
+
+		## Optional modes
 
 		if args.h_until:
 			target:dt.datetime = self.resolve_time_argument(
@@ -842,7 +828,8 @@ class Work(object):
 
 			output += new_section()
 			output += self._get_target_end_time_msg(
-				worked_minutes=total_minutes_worked,
+				minutes_logged=minutes_logged,
+				minutes_active_run=minutes_active_run,
 				target_hours=args.h_target,
 				prospective_start=prospective_start,
 				autopause=autopause,
@@ -853,7 +840,8 @@ class Work(object):
 		if args.h_workday:
 			output += new_section()
 			output += self._get_workday_end_time_msg(
-				worked_minutes=total_minutes_worked,
+				minutes_logged=minutes_logged,
+				minutes_active_run=minutes_active_run,
 				prospective_start=prospective_start,
 				autopause=autopause,
 				autopause_considered=autopause_considered # out
@@ -871,7 +859,7 @@ class Work(object):
 		# Add a note if an autopause was added
 		if autopause_considered[0]:
 			pause_start_str, pause_end_str = self.configuration.get_autopause_times_strf(TIME_FORMAT)
-			output += "\n * (assuming a pause from %s to %s)" % (pause_start_str, pause_end_str)
+			output += f"\n * (assuming a pause from {pause_start_str} to {pause_end_str})"
 
 		print(output)
 
@@ -897,27 +885,34 @@ class Work(object):
 
 
 	def _get_target_end_time_msg(
-		self, worked_minutes:float, target_hours:float, prospective_start:dt.datetime,
-		autopause:Optional[Record], autopause_considered:List[bool] # out
+		self, minutes_logged:float, minutes_active_run:float, target_hours:float,
+		prospective_start:dt.datetime, autopause:Optional[Record],
+		autopause_considered:List[bool] # out
 	) -> str:
 		""" Compute and stringify the status towards a given time target. """
 
 		target_minutes = target_hours * 60.0
 
+		# Remove ".0" for full hours
+		if int(target_hours) == target_hours:
+			target_hours = int(target_hours)
+
 		return self._get_end_time_msg(
-			worked_minutes=worked_minutes,
+			minutes_logged=minutes_logged,
+			minutes_active_run=minutes_active_run,
 			target_minutes=target_minutes,
 			prospective_start=prospective_start,
 			autopause=autopause,
 			autopause_considered=autopause_considered, # out
-			target_explainer="for a {} hour day".format(target_hours),
-			completed_msg="Target of {} hours {}!".format(target_hours, Color.color("achieved", Color.GREEN))
+			target_explainer=f"for a {target_hours} hour day",
+			completed_msg=f"Target of {target_hours} hours {Color.color('achieved', Color.GREEN)}!"
 		)
 
 
 	def _get_workday_end_time_msg(
-		self, worked_minutes:float, prospective_start:dt.datetime,
-		autopause:Optional[Record], autopause_considered:List[bool] # out
+		self, minutes_logged:float, minutes_active_run:float,
+		prospective_start:dt.datetime, autopause:Optional[Record],
+		autopause_considered:List[bool] # out
 	) -> str:
 		""" Compute and stringify the end time for a full workday, respecting the current week balance. """
 
@@ -925,7 +920,7 @@ class Work(object):
 		minute_balance_up_to_today:float = self._minute_balance_up_to(day=dt.date.today())
 		target_minutes:float = minutes_today + minute_balance_up_to_today
 
-		completed_msg:str = "Workday {}!".format(Color.color("finished", Color.GREEN))
+		completed_msg:str = f"Workday {Color.color('finished', Color.GREEN)}!"
 
 		target_explainer:str
 		timedelta_str:str = self._timedelta_str(abs(minute_balance_up_to_today))
@@ -937,7 +932,8 @@ class Work(object):
 			target_explainer = "for a full workday"
 
 		return self._get_end_time_msg(
-			worked_minutes=worked_minutes,
+			minutes_logged=minutes_logged,
+			minutes_active_run=minutes_active_run,
 			target_minutes=target_minutes,
 			prospective_start=prospective_start,
 			autopause=autopause,
@@ -948,24 +944,49 @@ class Work(object):
 
 
 	def _get_end_time_msg(
-		self, worked_minutes:float, target_minutes:float, prospective_start:dt.datetime,
-		autopause:Optional[Record], autopause_considered:List[bool], # out
+		self, minutes_logged:float, minutes_active_run:float, target_minutes:float,
+		prospective_start:dt.datetime, autopause:Optional[Record],
+		autopause_considered:List[bool], # out
 		target_explainer:str, completed_msg:str
 	) -> str:
 		"""
 		Compute the end time for a day of the specified hours.
 		Returns: None if target is achieved.
+
+		Side effect: Sets the bool value in `autopause_considered` to True if it was.
 		"""
 
-		delta_minutes:float = target_minutes - worked_minutes
+		# If the expected hours were already reached before this run, we can immediately return.
+		if minutes_logged >= target_minutes:
+			return completed_msg
 
 		message_end:str = ""
-		prospective_end:dt.datetime = self._dt_now_stripped() + dt.timedelta(minutes=delta_minutes)
-		slot:Record = Record(start=prospective_start, end=prospective_end)
-		if autopause and self._autopause_affects_slot(slot=slot, autopause=autopause):
+		worked_minutes:float = minutes_logged + minutes_active_run
+		delta_minutes:float = target_minutes - worked_minutes
+
+		prospective_end:dt.datetime
+		# If a run is active, worked_minutes includes the minutes up to now, so we have
+		# to calculate the end from _dt_now_stripped().
+		if self.dao.run_active():
+			prospective_end = self._dt_now_stripped()
+		# If not, we have to base the end time on the prospective start time.
+		else:
+			prospective_end = prospective_start
+		prospective_end += dt.timedelta(minutes=delta_minutes)
+
+		# If an autopause is configured and affects the slot, we assume it will be taken
+		# and add the required extra minutes to recalculate the prospective_end.
+		if autopause and self._autopause_affects_slot(
+			slot=Record(start=prospective_start, end=prospective_end),
+			autopause=autopause
+		):
 			autopause_considered[0] = True
 			prospective_end += dt.timedelta(minutes=autopause.get_minutes())
 			message_end = "*"
+
+		# The end time might lie on the next day. We don't support multi-day runs, so we catch this here.
+		if prospective_end.date() != dt.date.today():
+			return "Given target hours can't be completed anymore today!" + message_end
 
 		# End time has already been reached
 		if prospective_end <= self._dt_now_stripped():
@@ -973,10 +994,12 @@ class Work(object):
 
 		# End time not yet reached
 
-		message = "Work "
+		message:str
 		if not self.dao.run_active():
-			message += "from now "
-		message += "until {} ".format(prospective_end.strftime(TIME_FORMAT))
+			message = f"Start now ({prospective_start.strftime('%H:%M')}) and work "
+		else:
+			message = "Work "
+		message += f"until {prospective_end.strftime(TIME_FORMAT)} "
 
 		# Explainer, such as "for a 7 hour day"
 		message += target_explainer.strip()
@@ -1013,6 +1036,7 @@ class Work(object):
 		else:
 			message += "+/- 0"
 
+		message += f" ({self._timedelta_str(minutes_to_work)} total)"
 		message += message_end
 
 		return message
@@ -1036,17 +1060,33 @@ class Work(object):
 			try:
 				day_day = self.resolve_day_argument(argument=args.day)
 			except ValueError:
-				raise InvalidOperationWarning.cant("list day", "given input " + args.day + " does not match anything")
+				raise InvalidOperationWarning.cant("list day", "given input \"" + args.day + "\" does not match any day")
 			selected_days = [day_day]
 		# Default: args.date
 		else:
-			date_day:dt.date = self.get_date(args)
+			try:
+				date_day:dt.date = self.get_date(args)
+			except ValueError:
+				raise InvalidOperationWarning.cant("list date", "given input \"" + args.date + "\" could not be parsed")
 			selected_days = [date_day]
 
-		self._list(days=selected_days, list_empty=args.list_empty, include_active=args.include_active)
+		self._list(
+			days=selected_days,
+			list_empty=args.list_empty,
+			include_active=args.include_active,
+			print_breaks=args.with_breaks,
+			only_time=args.only_time,
+		)
 
 
-	def _list(self, days:List[dt.date], list_empty:bool, include_active:bool) -> None:
+	def _list(
+		self,
+		days: List[dt.date],
+		list_empty: bool,
+		include_active: bool,
+		print_breaks: bool,
+		only_time: bool
+	) -> None:
 		""" Print the given list of dates. For more than one date: Print a summary. """
 
 		if not days:
@@ -1066,18 +1106,19 @@ class Work(object):
 		for day in days:
 			records:List[Record] = self.dao.get_entries_date(day)
 
-			includes_active_run:bool = False
+			active_run_to_include: Optional[Record] = None
 			if active_run is not None and active_run.start.date() == day:
-				records.append(active_run)
-				includes_active_run = True
+				active_run_to_include = active_run
 
-			if len(records) == 0 and not list_empty:
+			if len(records) == 0 and not list_empty and active_run_to_include is None:
 				continue
 
 			output_lines = self._evaluate_day(
 				day=day,
 				records=records,
-				includes_active_run=includes_active_run
+				print_breaks=print_breaks,
+				only_time=only_time,
+				active_run_to_include=active_run_to_include,
 			)
 			total_number_of_records += len(records)
 			output.extend(output_lines)
@@ -1086,7 +1127,19 @@ class Work(object):
 
 		# Add info if no result (when omitting empty records)
 		if not output:
-			output.append("No records found")
+			none_found_msg:str = "No records found"
+			# Single day
+			if len(days) == 1:
+				none_found_msg += " on " + days[0].strftime(DATE_FORMAT_FULL)
+			# Continuous period (each two consecutive list elements are directly adjacent days)
+			elif all([days[i-1] == days[i] - dt.timedelta(days=1) for i in range(1,len(days))]):
+				none_found_msg += " for the period from {} to {}".format(
+					days[0].strftime(DATE_FORMAT), days[-1].strftime(DATE_FORMAT))
+			else:
+				none_found_msg += " for the selected days:\n{}".format(
+					", ".join([d.strftime(DATE_FORMAT) for d in days]))
+
+			output.append(none_found_msg)
 		# Add summary if more than one element
 		elif len(days) > 1:
 			output.append(Color.bold("Total: {} records, {} worked".format(
@@ -1099,49 +1152,102 @@ class Work(object):
 
 
 	def _evaluate_day(
-		self, day:dt.date, records:List[Record], includes_active_run:bool = False
+		self,
+		day: dt.date,
+		records: List[Record],
+		print_breaks: bool,
+		only_time: bool,
+		active_run_to_include: Optional[Record] = None,
 	) -> List[str]:
 		"""
 		Produce a list of output strings describing the records stored on the given day.
 		Return the output list as well as the number of records.
 
-		includes_active_run : If True, the last given record will be treated as an "active run"
+		:param print_breaks: If true, intertwine the break times with the listed entries.
+		:param only_time: If true, omit optional record fields from output.
+		:param active_run_to_include: If given, the "active run" will be added to the output.
 		"""
 
+		# Add the year to the printout if it's not the current year
+		date_fmt:str = "%d.%m." if day.year == dt.date.today().year else "%d.%m.%Y"
+
 		result:List[str] = []
-		result.append("{: <3}, {}: {} records".format(
-			day.strftime("%a"), day.strftime("%d.%m."), len(records)))
+		result.append("{: <3}, {}: {} records{}".format(
+			day.strftime("%a"),
+			day.strftime(date_fmt),
+			len(records),
+			" (+ active run)" if active_run_to_include is not None else "",
+		))
 
 		total_minutes:float = 0.0
+		total_break_minutes:float = 0.0
+		prin_table: util.PrinTable = util.PrinTable()
 
-		for record in records:
+		for i in range(len(records)):
+			record = records[i]
 			minutes:float = record.get_minutes()
 			total_minutes += minutes
-			result.append("{} | {}".format(
-				record.strf(TIME_FORMAT),
-				self._timedelta_str(minutes)
-			))
+			row: List[str] = [f"{record.strftime(TIME_FORMAT)}", f" | {self._timedelta_str(minutes)}"]
 
-		if includes_active_run:
-			active_run:Record = records[-1]
-			result[-1] = "{} – now   | {} {}".format(
-				active_run.start.strftime(TIME_FORMAT),
-				self._timedelta_str(active_run.get_minutes()),
-				Color.color("(active run)", Color.BLUE)
-			)
+			# Add break info after all but the last entry
+			if print_breaks:
+				break_str, break_length = self._break_str(records, i)
+				total_break_minutes += break_length
+				row.append(Color.color(break_str, Color.GRAY))
 
-		if len(records) > 0:
+			# Add optional attributes
+			if not only_time:
+				category: str = f"  ({record.category})" if record.category else " "
+				message: str = f' "{record.message}"' if record.message else " "
+				row.extend([category, message])
+
+			prin_table.add_row(row)
+
+		if active_run_to_include is not None:
+			prin_table.add_row([
+				f"{active_run_to_include.start.strftime(TIME_FORMAT)} – now  ",
+				" | {} {}".format(
+					self._timedelta_str(active_run_to_include.get_minutes()),
+					Color.color("(active run)", Color.BLUE),
+				),
+			])
+
+		for row in prin_table.printable():
+			result.append("".join(row))
+
+		if len(records) > 0 or active_run_to_include is not None:
 			result[0] = Color.bold(result[0])
-			result.append(" " * 13 + " = {}".format(self._timedelta_str(minutes=total_minutes)))
+			result.append(" " * 13 + f" = {self._timedelta_str(minutes=total_minutes)}")
+			if print_breaks:
+				result[-1] = (
+					result[-1]
+					+ Color.color(f" (+ {self._timedelta_str(total_break_minutes)} of breaks)", Color.GRAY)
+				)
 
 		return result
+
+
+	def _break_str(self, records: List[Record], i: int) -> Tuple[str, float]:
+		""" Create a break string for the given row. Skips last row. """
+		if i == len(records) - 1:
+			return "", 0
+
+		break_to_next = Record(start=records[i].end, end=records[i+1].start)
+		break_length:float = break_to_next.get_minutes()
+		return f"  ~ {self._timedelta_str(break_length)} break", break_length
 
 
 	# day #
 
 	def day(self, args) -> None:
 		""" List the current day, including the active run. """
-		self._list([dt.date.today()], list_empty=True, include_active=True)
+		self._list(
+			[dt.date.today()],
+			list_empty=True,
+			include_active=True,
+			print_breaks=True,
+			only_time=False,
+		)
 
 
 	# edit + remove #
@@ -1160,11 +1266,18 @@ class Work(object):
 		edited:int = 0
 
 		for record in selected_records:
-			print("Selected record: " + record.strf(TIME_FORMAT))
+			print(f"Selected record: {record.strf(TIME_FORMAT)}\n")
 
-			new_start:dt.datetime = self._new_time_or_not(time_name="start", old_val=record.start)
-			new_end:dt.datetime = self._new_time_or_not(time_name="end", old_val=record.end)
-			new_record:Record = Record(start=new_start, end=new_end)
+			new_start: dt.datetime = self._new_time_or_not(time_name="start", old_val=record.start)
+			new_end: dt.datetime = self._new_time_or_not(time_name="end", old_val=record.end)
+			new_category: str = input(f"New category? ({record.category}) ").strip() or record.category
+			new_message: str = input(f"New message? ({record.message}) ").strip() or record.message
+			new_record: Record = Record(
+				start=new_start,
+				end=new_end,
+				category=new_category,
+				message=new_message
+			)
 
 			if new_record == record:
 				print("Unchanged")
@@ -1186,12 +1299,17 @@ class Work(object):
 
 	def _new_time_or_not(self, time_name:str, old_val:dt.datetime) -> dt.datetime:
 		""" User interaction: Ask for a new time (or no change). """
-		user_choice = input("Enter a new " + time_name + " time (\"\" to leave unchanged):\n")
+
+		user_choice = input(f"New {time_name} time? ({old_val.strftime(TIME_FORMAT)}) ")
 		if user_choice == "":
 			return old_val
-		else:
-			return self.resolve_time_argument(
-				argument=user_choice, baseline_date=old_val.date(), rounding_mode=RoundingMode.NONE)
+
+		try:
+			return self.resolve_time_argument(argument=user_choice,
+				baseline_date=old_val.date(), rounding_mode=RoundingMode.NONE)
+		except ValueError as e:
+			print(f"{Color.color('Parse error', Color.RED)}: {str(e)}")
+			return self._new_time_or_not(time_name, old_val)
 
 
 	def remove(self, args) -> None:
@@ -1230,13 +1348,12 @@ class Work(object):
 
 		print()
 		for i, record in zipped_records.items():
-			print("[{}] {}".format(i, record.strf(TIME_FORMAT)))
+			print(f"[{i}] {record.strf(TIME_FORMAT)}")
 		print()
 
 		user_choice:str = ""
 		while user_choice not in ["all"] + [str(i) for i in all_indices]:
-			user_choice = input("Which element? Enter an index [{}..{}] or \"all\":\n".format(
-				0, len(records) - 1))
+			user_choice = input(f"Which element? Enter an index [{0}..{len(records) - 1}] or \"all\": ")
 
 		selected_indices:List[int] = []
 		if user_choice == "all":
@@ -1250,11 +1367,52 @@ class Work(object):
 	def _end_manipulation_mode(self, num_edited:int, verb:str) -> None:
 		""" Print result message, update info hash. """
 
-		print(verb.capitalize() + " {} record{}".format(num_edited, "s" if num_edited != 1 else ""))
+		print(verb.capitalize() + f" {num_edited} record{'s' if num_edited != 1 else ''}")
 
 		# Only update the info hash if we actually changed something (double-check)
 		if num_edited > 0:
 			self.dao.update_info_file()
+
+
+	def manage_vacation(self, args) -> None:
+		""" Manage vacation days (add, remove, list). """
+
+		if args.add or args.remove:
+			self._add_or_remove_vacation_day(
+				add=args.add,
+				remove=args.remove,
+			)
+			return
+
+		# Default: List (even if no mode was selected)
+		vacation_year = args.list or dt.date.today().year
+		self._list_vacation_days(vacation_year=vacation_year)
+
+
+	def _add_or_remove_vacation_day(self, add, remove) -> None:
+		""" If add is set, add the day. If remove is, remove. """
+
+		date_arg = add or remove
+		vacation_date: dt.date = self.resolve_date_argument(date_arg)
+		vacation_file = VacationFile(work_directory=self.base_dir, year=vacation_date.year)
+
+		if add:
+			vacation_file.add(date=vacation_date)
+		elif remove:
+			vacation_file.remove(date=vacation_date)
+
+
+	def _list_vacation_days(self, vacation_year: int) -> None:
+		""" List vacation days of the given `VacationFile`. """
+
+		days: List[str] = list(VacationFile(self.base_dir, vacation_year).get_days())
+		if not days:
+			print(f"No vacation days stored for {vacation_year}.")
+			return
+
+		print(f"Vacation days for {vacation_year}:")
+		for day in days:
+			print(f"  {day}")
 
 
 	# rehash #
@@ -1262,7 +1420,8 @@ class Work(object):
 	def rehash(self, args) -> None:
 		""" Recompute the info file hash (after reconfirming). """
 
-		userSays:str = input("Do you really want to update the info file? This will validate all possibly erroneous manual edits! [y/N]\n")
+		userSays:str = input("Do you really want to update the verification hash?"
+			+ " This will validate all possibly erroneous manual edits! [y/N]\n")
 		if userSays.lower() in "yj":
 			self.dao.update_info_file()
 			print("Hash updated")
@@ -1270,37 +1429,48 @@ class Work(object):
 			print("Cancelled")
 
 
-	# see #
+	# config #
 
-	def see(self, args) -> None:
-		""" See properties of the log. """
+	def config(self, args) -> None:
+		"""
+		Check and interact with the configuration (RC and hardcoded).
+		Formerly `rc()` and `see()`.
+		"""
 
-		if args.s_target == "dir":
-			print("Protocol directory: {}".format(self.dao.protocol_directory))
-		elif args.s_target == "holidays":
+		if args.create:
+			try:
+				RC.create_rc_file()
+				return
+			except FileExistsError:
+				raise InvalidOperationWarning.cant("create RC file", "file already exists")
+		elif args.expected:
+			print(RC.example_rc_file())
+			return
+		elif args.see:
+			self._see(s_target=args.see)
+			return
+
+		# Default: Print configuration path
+		print(f"Runtime configuration file path: {RC.path()}")
+
+
+	def _see(self, s_target) -> None:
+		""" See configuration details. """
+
+		if s_target == "dir":
+			print(f"Protocol directory: {self.dao.protocol_directory}")
+		elif s_target == "holidays":
 			for d, h in self.configuration.reduced_hour_days.items():
 				h_string = "(" + str(h) + " hours)" if h else ""
-				print("{} {}".format(d.strftime(DATE_FORMAT), h_string))
-		elif args.s_target == "autopause":
+				print(f"{d.strftime(DATE_FORMAT)} {h_string}")
+		elif s_target == "autopause":
 			if self.configuration.autopause is None:
 				print("No autopause")
 			else:
 				print("%s – %s" % self.configuration.get_autopause_times_strf(TIME_FORMAT))
 		# When adding a new option, make sure to update the "choices" of the ArgumentParser!
 		else:
-			raise NotImplementedError("Target {} unknown".format(args.s_target))
-
-
-	def rc(self, args) -> None:
-		""" Interact with the RC file. """
-
-		if args.create:
-			try:
-				RC.create_rc_file()
-			except FileExistsError:
-				raise InvalidOperationWarning.cant("create RC file", "file already exists")
-		else:
-			print("RC file path: {}".format(RC.path()))
+			raise NotImplementedError(f"Target {s_target} unknown")
 
 
 	### Shared functionality ###
@@ -1346,7 +1516,9 @@ class Work(object):
 		if active_start is None:
 			raise RuntimeError("No active run – can't calculate minutes!")
 
-		return util.minutes_difference(start=active_start, end=self._dt_now_stripped())
+		minutes_active_run:float = util.minutes_difference(start=active_start, end=self._dt_now_stripped())
+		# Fixes bug for future start in which case a negative number is returned.
+		return max(minutes_active_run, 0)
 
 
 	def _total_minutes_worked_today(self) -> Tuple[float, float]:
@@ -1410,10 +1582,10 @@ class Work(object):
 		if only_hours + only_minutes == 0:
 			return "0 m"
 
-		hour_part:str = "" if only_hours == 0 else "{} h".format(only_hours)
-		minute_part:str = "" if only_minutes == 0 else "{} m".format(only_minutes)
+		hour_part:str = "" if only_hours == 0 else f"{only_hours} h"
+		minute_part:str = "" if only_minutes == 0 else f"{only_minutes} m"
 
-		return "{} {}".format(hour_part, minute_part).strip()
+		return f"{hour_part} {minute_part}".strip()
 
 
 	def _timedelta_str_signed(self, minutes:float) -> str:
@@ -1431,13 +1603,26 @@ class Work(object):
 	def _minutes_per_days(self, days:List[dt.date]) -> List[Tuple[dt.date, float]]:
 		""" Return a list of the minutes to work on each day. """
 
+		# This method is the single place where expected hours are calculated.
+		# That means that we only need to consider vacations or holidays here.
+
 		result:List[Tuple[dt.date, float]] = []
 		normal_hours:List[float] = [8.0] * 5 + [0.0] * 2
 
-		for i, day in zip(range(7), days):
-			hours = normal_hours[i]
+		years: Set[int] = {d.year for d in days}
+		vacation_files: Dict[int, VacationFile] = {
+			year: VacationFile(self.base_dir, year)
+			for year in years
+		}
+
+		for day in days:
+			# We don't need the list index of the day, but its relative "index" in its week.
+			hours = normal_hours[day.weekday()]
 			if day in self.configuration.reduced_hour_days:
 				hours = self.configuration.reduced_hour_days[day]
+			# Even if hours were reduced by the holiday, a vacation day always sets them to zero.
+			if vacation_files[day.year].contains(day):
+				hours = 0.0
 			result.append((day, hours * 60.0))
 
 		return result
@@ -1497,8 +1682,8 @@ class Work(object):
 		# The weekday is a 0-6 number for Mon-Sun
 		wd:int = day.weekday()
 		monday:dt.date = day - dt.timedelta(days=wd)
-		friday:dt.date = monday + dt.timedelta(days=6)
-		week:List[dt.date] = self._get_period(period_start=monday, period_end=friday)
+		sunday:dt.date = monday + dt.timedelta(days=6)
+		week:List[dt.date] = self._get_period(period_start=monday, period_end=sunday)
 
 		if day not in week:
 			raise RuntimeError("Invalid week calculated")
@@ -1538,6 +1723,7 @@ class Color(object):
 	""" See https://en.wikipedia.org/wiki/ANSI_escape_code#8-bit """
 
 	BLUE = 27
+	GRAY = 242
 	GREEN = 34
 	ORANGE = 202
 	RED = 9
@@ -1561,14 +1747,17 @@ class InvalidOperationWarning(Warning):
 
 	@staticmethod
 	def cant(do:str, because:str):
-		return InvalidOperationWarning("Can't {} – {}!".format(do, because))
+		return InvalidOperationWarning(f"Can't {do} – {because}!")
 
 
 ### Main program trigger ###
 
+def main():
+	Work().main()
+
 if __name__ == "__main__":
 	try:
-		Work().main()
+		main()
 	except KeyboardInterrupt:
 		print("Cancelled")
 		sys.exit(130)

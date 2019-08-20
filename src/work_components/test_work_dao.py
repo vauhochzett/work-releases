@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-# encoding=utf-8
 
 """ Unit tests for work_dao """
 
 import os
-import random
 from typing import List, Optional, Tuple
 
 import pytest
-from components.work_dao import WorkDao
+from work_components.work_dao import WorkDao
 
 BASE_DIR = "/dev/null"
 PROTOCOL_DIR = BASE_DIR + "/protocol"

@@ -1,0 +1,8 @@
+#!/bin/bash
+if ! python check_versions.py; then
+	exit
+fi
+
+poetry install && poetry build
+
+pyinstaller src/work.py -F

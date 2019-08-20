@@ -30,12 +30,36 @@
 			"args": ["-d", "status"]
 		},
 		{
+			"name": "work list --date 12.",
+			"type": "python",
+			"request": "launch",
+			"program": "${workspaceFolder}/work.py",
+			"console": "integratedTerminal",
+			"args": ["-d", "list", "--date", "12."]
+		},
+		{
 			"name": "work hours",
 			"type": "python",
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
 			"args": ["-d", "hours"]
+		},
+		{
+			"name": "work hours --target 1",
+			"type": "python",
+			"request": "launch",
+			"program": "${workspaceFolder}/work.py",
+			"console": "integratedTerminal",
+			"args": ["-d", "hours", "-t", "1"]
+		},
+		{
+			"name": "work hours -db8u 23",
+			"type": "python",
+			"request": "launch",
+			"program": "${workspaceFolder}/work.py",
+			"console": "integratedTerminal",
+			"args": ["-d", "hours", "-db8u", "23"]
 		},
 		{
 			"name": "Python: Current File (Integrated Terminal)",

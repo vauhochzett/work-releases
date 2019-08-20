@@ -9,7 +9,7 @@ from typing import List, Tuple
 from types import SimpleNamespace
 
 from work import Work, InvalidOperationWarning, RoundingMode, START_NAME, STOP_NAME
-from components.container import Record
+from work_components.container import Record
 
 LONG_TIME_FORMAT = "%H:%M %d.%m.%Y"
 TIME_FORMATTER = lambda t: t.strftime("%H:%M (%d.%m.%Y)")
@@ -90,6 +90,7 @@ def test_resolve_time_argument():
     assert delta(expected_result, actual_result_up) in range(-14, 1)  # delta may be [-14, 0]
     assert delta(expected_result, actual_result_none) == 0
 
+    # Regression test: Ensure the rounding mode does *not* influence exact time parsing
     expected_result = get_datetime_HHMM("23:59")
     for rounding_mode in [RoundingMode.UP, RoundingMode.DOWN, RoundingMode.NONE]:
         actual_result = WORK.resolve_time_argument(
@@ -270,12 +271,79 @@ def test_parse_date_str():
 # TODO cancel
 
 
+def test_autopause_affects_slot():
+    """ Tests for Work()._autopause_affects_slot(slot, autopause) """
+
+    # Pause 1: 01.08.2019, 12:00–12:30
+    autopause_1:Record = Record(dt.datetime(2019, 8, 1, 12, 0), dt.datetime(2019, 8, 1, 12, 30))
+
+    slots_1_false:List[Record] = [
+        # Completely not covered (before and after)
+        Record(dt.datetime(2019, 8, 1, 10, 0), dt.datetime(2019, 8, 1, 11,  0)),
+        Record(dt.datetime(2019, 8, 1, 14, 0), dt.datetime(2019, 8, 1, 14, 10)),
+
+        # Touches pause (before and after)
+        Record(dt.datetime(2019, 8, 1, 10,  0), dt.datetime(2019, 8, 1, 12, 0)),
+        Record(dt.datetime(2019, 8, 1, 12, 30), dt.datetime(2019, 8, 1, 13, 0)),
+
+        # Half-overlap (before and after)
+        Record(dt.datetime(2019, 8, 1, 10,  0), dt.datetime(2019, 8, 1, 12, 15)),
+        Record(dt.datetime(2019, 8, 1, 12, 15), dt.datetime(2019, 8, 1, 15,  0)),
+    ]
+
+    for given_slot_1_false in slots_1_false:
+        result = WORK._autopause_affects_slot(slot=given_slot_1_false, autopause=autopause_1)
+        assert result == False
+
+    dt_today_at = lambda t: dt.datetime.combine(dt.date.today(), t)
+
+    # Pause 2: Flexible date (current day), 10:00–14:00
+    autopause_2:Record = Record(dt_today_at(dt.time(10, 0)), dt_today_at(dt.time(14, 0)))
+
+    slots_2_false:List[Record] = [
+        # One side overlap, the other side touched (before and after)
+        Record(dt_today_at(dt.time( 9, 0)), dt_today_at(dt.time(14, 0))),
+        Record(dt_today_at(dt.time(10, 0)), dt_today_at(dt.time(16, 0))),
+
+        # Complete overlap, but definitely smaller than expected (5 minutes overlap)
+        Record(dt_today_at(dt.time(9, 55)), dt_today_at(dt.time(14, 5))),
+        Record(dt_today_at(dt.time(9,  0)), dt_today_at(dt.time(14, 5))),
+        Record(dt_today_at(dt.time(9, 55)), dt_today_at(dt.time(15, 0))),
+
+        # Complete overlap, but just about no overlap (< 15 minutes overlap)
+        Record(dt_today_at(dt.time(9, 46)), dt_today_at(dt.time(14, 14))),
+        Record(dt_today_at(dt.time(9,  0)), dt_today_at(dt.time(14, 14))),
+        Record(dt_today_at(dt.time(9, 46)), dt_today_at(dt.time(15,  0))),
+    ]
+
+    for given_slot_2_false in slots_2_false:
+        result = WORK._autopause_affects_slot(slot=given_slot_2_false, autopause=autopause_2)
+        assert result == False
+
+    slots_2_true:List[Record] = [
+        # Just about valid (15 minutes overlap)
+        Record(dt_today_at(dt.time(9, 45)), dt_today_at(dt.time(14, 15))),
+        Record(dt_today_at(dt.time(9,  0)), dt_today_at(dt.time(14, 15))),
+        Record(dt_today_at(dt.time(9, 45)), dt_today_at(dt.time(15,  0))),
+
+        # Easily valid (15++ minutes overlap)
+        Record(dt_today_at(dt.time(9, 0)), dt_today_at(dt.time(15,  0))),
+        Record(dt_today_at(dt.time(0, 0)), dt_today_at(dt.time(15,  0))),
+        Record(dt_today_at(dt.time(9, 0)), dt_today_at(dt.time(23, 59))),
+        Record(dt_today_at(dt.time(0, 0)), dt_today_at(dt.time(23, 59))),
+    ]
+
+    for given_slot_2_true in slots_2_true:
+        result = WORK._autopause_affects_slot(slot=given_slot_2_true, autopause=autopause_2)
+        assert result == True
+
+
 def test_can_i_add_this():
     """ Tests for Work()._can_i_add_this(start, end) """
 
-    # Stateless checks
+    ## 1) Stateless checks
 
-    # Dates the same / different
+    # a) Dates the same / different
 
     # Ensure we are operating on the same day
     s1 = dt.datetime.now().replace(hour=12)
@@ -287,7 +355,7 @@ def test_can_i_add_this():
     # Expected error
     assert_throws_invop(lambda: WORK._can_i_add_this(start_time=s1, end_time=e12, operation="TEST"))
 
-    # End time is before / after the start time
+    # b) End time is before / after the start time
 
     s2 = dt.datetime.now().replace(hour=15, minute=15, second=0, microsecond=0)
     e21 = s2 + dt.timedelta(minutes=random.randint(1, 60), hours=random.randint(0, 2))
@@ -298,7 +366,7 @@ def test_can_i_add_this():
     # Expected error
     assert_throws_invop(lambda: WORK._can_i_add_this(start_time=s2, end_time=e22, operation="TEST"))
 
-    # Stateful checks
+    ## 2) Stateful checks
 
     # Has / does not have entry
 
@@ -500,7 +568,7 @@ def get_datetime_HHMM(time_string) -> dt.datetime:
     return dt.datetime.combine(dt.date.today(), get_time_HHMM(time_string))
 
 
-def get_datetime_HHMM_DDMM_YYYY(time_str, date_str, year_str=None) -> dt.datetime:
+def get_datetime_HHMM_DDMMYYYY(time_str, date_str, year_str=None) -> dt.datetime:
     if year_str is None:
         year_str = str(dt.date.today().year)
     return dt.datetime.strptime("{} {}{}".format(time_str, date_str, year_str), "%H:%M %d.%m.%Y")
