@@ -26,7 +26,7 @@ from work_components.work_dao import WorkDao
 assert sys.version_info >= (3, 8)
 
 
-VERSION:str = "0.9"
+VERSION:str = "0.91"
 
 # Formats
 TIME_FORMAT = "%H:%M"
@@ -1179,12 +1179,14 @@ class Work(object):
 			" (+ active run)" if active_run_to_include is not None else "",
 		))
 
+		if active_run_to_include is not None:
+			records.append(active_run_to_include)
+
 		total_minutes:float = 0.0
 		total_break_minutes:float = 0.0
 		prin_table: util.PrinTable = util.PrinTable()
 
-		for i in range(len(records)):
-			record = records[i]
+		for i, record in enumerate(records):
 			minutes:float = record.get_minutes()
 			total_minutes += minutes
 			row: List[str] = [f"{record.strftime(TIME_FORMAT)}", f" | {self._timedelta_str(minutes)}"]
@@ -1204,18 +1206,17 @@ class Work(object):
 			prin_table.add_row(row)
 
 		if active_run_to_include is not None:
-			prin_table.add_row([
-				f"{active_run_to_include.start.strftime(TIME_FORMAT)} – now  ",
-				" | {} {}".format(
-					self._timedelta_str(active_run_to_include.get_minutes()),
-					Color.color("(active run)", Color.BLUE),
-				),
-			])
+			# Note: If we were to just add a row to the table, the first column would
+			# be too wide (the color codes are not handled correctly by PrinTable).
+			prin_table.rows[-1][0] = "{} – {}  ".format(
+				active_run_to_include.start.strftime(TIME_FORMAT),
+				Color.color("now", Color.BLUE),
+			)
 
 		for row in prin_table.printable():
 			result.append("".join(row))
 
-		if len(records) > 0 or active_run_to_include is not None:
+		if len(records) > 0:
 			result[0] = Color.bold(result[0])
 			result.append(" " * 13 + f" = {self._timedelta_str(minutes=total_minutes)}")
 			if print_breaks:
