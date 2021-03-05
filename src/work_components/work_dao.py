@@ -18,7 +18,7 @@ from work_components.consts import (
     PROTOCOL_FILE_EXTENSION,
     PROTOCOL_VERSION,
     RUN_FILE_NAME,
-    TIME_FORMAT,
+    DATETIME_FORMAT,
     YEAR_DIR_PATTERN,
 )
 from work_components.container import (
@@ -66,7 +66,7 @@ class WorkDao(object):
             raise IOError(f'File "{self.run_file_path}" exists already! Could not create.')
 
         with open(self.run_file_path, "w") as time_file:
-            time_file.write(start_time.strftime(TIME_FORMAT))
+            time_file.write(start_time.strftime(DATETIME_FORMAT))
 
     def stop_run(self, end_time: dt.datetime, category: str, message: str) -> None:
         """ Stop a run at the given time. Raises on invalid operation. """
@@ -86,7 +86,7 @@ class WorkDao(object):
 		Checks validity of the info file and updates it after write.
 		"""
 
-        if end_time <= start_time:
+        if not start_time < end_time:
             raise ValueError("End time is not after start time!")
 
         if start_time.date() != end_time.date():
@@ -134,7 +134,7 @@ class WorkDao(object):
             content = run_file.read()
 
         try:
-            return dt.datetime.strptime(content, TIME_FORMAT)
+            return dt.datetime.strptime(content, DATETIME_FORMAT)
         except ValueError:
             raise IOError(
                 f"Invalid run file! Please delete or fix. (Path: {self.run_file_path})"
@@ -211,7 +211,7 @@ class WorkDao(object):
 
     def protocol_empty(self) -> bool:
         """ Fast check if the protocol is empty. """
-        return not self._list_protocol_years()
+        return not os.path.lexists(self.protocol_directory) or not self._list_protocol_years()
 
     def ensure_protocol_integrity(self) -> None:
         """
@@ -262,6 +262,9 @@ class WorkDao(object):
     def _parse_info_file(self) -> Tuple[int, dt.datetime, str]:
         """ Parse and return info file fields. """
 
+        if not os.path.lexists(self.info_file_path):
+            return -1, dt.datetime(1900, 1, 1), ""
+
         with open(self.info_file_path) as info_file:
             info_file_content: str = info_file.read()
             info_file_split: List[str] = info_file_content.split("/")
@@ -271,7 +274,7 @@ class WorkDao(object):
             raise IOError(f"Invalid info file at {self.info_file_path}")
 
         parsed_version: int = int(info_file_match.group(1))
-        parsed_edit_date: dt.datetime = dt.datetime.strptime(info_file_match.group(2), TIME_FORMAT)
+        parsed_edit_date: dt.datetime = dt.datetime.strptime(info_file_match.group(2), DATETIME_FORMAT)
         parsed_hash: str = info_file_match.group(3)
 
         return parsed_version, parsed_edit_date, parsed_hash
@@ -280,10 +283,14 @@ class WorkDao(object):
     def update_info_file(self) -> None:
         """ Update the info file with the current time and a new protocol file hash. """
 
+        self.ifile_protocol_version = PROTOCOL_VERSION
+        self.ifile_edit_date = dt.datetime.now()
+        self.ifile_protocol_hash = self._get_protocol_hash()
+
         content = "work-time-protocol/protocol-v{}/last-edit:{}/hash:{}\n".format(
-            PROTOCOL_VERSION,
-            dt.datetime.now().strftime(TIME_FORMAT),
-            self._get_protocol_hash(),
+            self.ifile_protocol_version,
+            self.ifile_edit_date.strftime(DATETIME_FORMAT),
+            self.ifile_protocol_hash,
         )
 
         with open(self.info_file_path, "w") as info_file:

@@ -13,7 +13,7 @@ from work_components.arguments import (
 	Arguments,
 	ADD_NAME,
 	MAINTENANCE_NAMES,
-	PAUSE_NAME,
+	SWITCH_NAME,
 	START_NAME,
 	STOP_NAME,
 )
@@ -26,7 +26,7 @@ from work_components.work_dao import WorkDao
 assert sys.version_info >= (3, 8)
 
 
-VERSION:str = "0.91"
+VERSION:str = "0.92"
 
 # Formats
 TIME_FORMAT = "%H:%M"
@@ -213,14 +213,13 @@ class Work(object):
 	def get_time_from_and_to(self, args, baseline_date:dt.date) -> Tuple[dt.datetime, dt.datetime]:
 		""" Resolve the from and to time arguments. """
 
-		if args.mode not in [ADD_NAME, PAUSE_NAME]:
-			raise ValueError("Expecting add or pause mode!")
+		if args.mode not in [ADD_NAME, SWITCH_NAME]:
+			raise ValueError("Expecting add or switch mode!")
 
-		from_rounding_mode:RoundingMode = RoundingMode.NONE
-		to_rounding_mode:RoundingMode = RoundingMode.NONE
-		if args.mode == PAUSE_NAME:
-			from_rounding_mode = RoundingMode.DOWN
-			to_rounding_mode = RoundingMode.UP
+		# Add and pause work in reverse: when adding / pausing with "now now" at 12:50, we
+		# expect it to resolve to "12:45 13:00", not to "12:50 12:50" or "13:00 12:45".
+		from_rounding_mode = RoundingMode.DOWN
+		to_rounding_mode = RoundingMode.UP
 
 		time_from:dt.datetime = self.resolve_time_argument(
 			argument=args.time_from,
@@ -346,11 +345,11 @@ class Work(object):
 		"""
 
 		# Match groups: 1 = day, 2 = month + year, 3 = month, 4 = year
-		date_pattern = r"(\d{1,2})\.((\d{1,2})\.(\d{2})?)?"
+		date_pattern = r"(\d{1,2})\.((\d{1,2})\.(\d{2}|\d{4})?)?"
 
 		match = re.fullmatch(date_pattern, argument)
 		if not match:
-			raise ValueError("String given to --date invalid; see --help")
+			raise ValueError(f'The date string "{argument}" can\'t be parsed; see --help.')
 
 		day = int(match.group(1))
 
@@ -360,7 +359,11 @@ class Work(object):
 		given_month:Optional[str] = match.group(3)
 		month = int(given_month) if given_month is not None else today.month
 		given_year:Optional[str] = match.group(4)
-		year:int = int("20" + given_year) if given_year is not None else today.year
+		year: int = today.year
+		if given_year is not None:
+			if len(given_year) == 2:
+				given_year = f"20{given_year}"
+			year = int(given_year)
 
 		return dt.date(year=year, month=month, day=day)
 
@@ -569,61 +572,76 @@ class Work(object):
 				"an existing protocol entry overlaps with the specified time")
 
 
-	# pause #
+	# switch #
 
-	def pause(self, args) -> None:
-		""" Add a pause based on the given arguments. Convenience function for stop + start. """
+	def switch(self, args) -> None:
+		"""
+		Switch based on the given arguments. Convenience function for stop + start.
+		
+		Two functions:
+		- switch A B -> stop at time A, start at B (e.g. after taking a break)
+		- switch A -> stop at A and immediately start again (e.g. after switching tasks)
+		"""
 
-		pause_start:dt.datetime
-		pause_end:dt.datetime
-		pause_start, pause_end = self.get_time_from_and_to(args, dt.date.today())
+		if not 1 <= len(args.time_s) <= 2:
+			raise ValueError(f"Either one or two time arguments are allowed, but got {len(args.time_s)}.")
 
-		self._pause(
-			pause_start=pause_start,
-			pause_end=pause_end,
+		stop_time: dt.datetime
+		start_time: dt.datetime
+		if len(args.time_s) == 1:
+			stop_time = start_time = self.resolve_time_argument(
+				args.time_s[0], dt.date.today(), rounding_mode=RoundingMode.DOWN
+		)
+		else:
+			args.time_from, args.time_to = args.time_s
+			stop_time, start_time = self.get_time_from_and_to(args, dt.date.today())
+
+		self._switch(
+			stop_time=stop_time,
+			start_time=start_time,
 			category=args.category,
 			message=args.message,
 			dry_run=args.dry_run
 		)
 
 
-	def _pause(
+	def _switch(
 		self,
-		pause_start: dt.datetime,
-		pause_end: dt.datetime,
+		stop_time: dt.datetime,
+		start_time: dt.datetime,
 		category: str,
 		message: str,
 		dry_run: bool
 	):
 		"""
-		Add a pause based on the given times.
+		Switch tasks at the given time points.
 
 		`category` and `message` will be added to the stopped run.
 		"""
 
 		if not self.dao.run_active():
-			raise InvalidOperationWarning.cant("add pause", "no run is currently active")
+			raise InvalidOperationWarning.cant("switch", "no run is currently active")
 
-		if pause_start >= pause_end:
-			raise InvalidOperationWarning.cant("add pause", "specified pause start needs to lie before the pause end")
+		if stop_time > start_time:
+			raise InvalidOperationWarning.cant("switch", "specified stop time needs to lie before the restart time")
 
-		self.ensure_valid_start_time(start_time=pause_end, action="add pause", time_desc="pause end")
+		self.ensure_valid_start_time(start_time=start_time, action="switch", time_desc="restart time")
 
 		if dry_run:
 			print("Would stop the current run at {} and restart work at {}".format(
-				self._readable_dt(pause_start),
-				self._readable_dt(pause_end)
+				self._readable_dt(stop_time),
+				self._readable_dt(start_time)
 			))
 			return
 
 		# Stop at the beginning of the pause, restart at the end of the pause
 		self._stop(
-			end_time=pause_start,
+			end_time=stop_time,
 			category=category,
 			message=message,
 			dry_run=dry_run,
 		)
-		self._start(start_time=pause_end, dry_run=dry_run)
+		self._start(start_time=start_time, dry_run=dry_run)
 
 
 	# cancel #
@@ -1214,7 +1232,7 @@ class Work(object):
 			)
 
 		for row in prin_table.printable():
-			result.append("".join(row))
+			result.append("".join(row).strip())
 
 		if len(records) > 0:
 			result[0] = Color.bold(result[0])

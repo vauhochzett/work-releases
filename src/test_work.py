@@ -23,7 +23,7 @@ def new_work() -> Work:
     TD = tempfile.TemporaryDirectory()
     _DIRS.append(TD)
     work = Work()
-    work._reinit(base_dir=TD.name, load_rc=True)
+    work._reinit(base_dir=TD.name)
     return work
 
 def teardown_module(module):
@@ -374,7 +374,7 @@ def test_can_i_add_this():
     # Prepare
     s31 = work._dt_now_stripped().replace(hour=12, minute=15)
     e31 = s31 + dt.timedelta(hours=1)
-    work.dao.add_protocol_entry(start_time=s31, end_time=e31)
+    work.dao.add_protocol_entry(start_time=s31, end_time=e31, category="job", message="Some extra stuff")
 
     # Possible, no overlap
     s32 = s31 + dt.timedelta(hours=2)

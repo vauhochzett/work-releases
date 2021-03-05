@@ -13,7 +13,7 @@ START_NAME =    "start"
 STOP_NAME =     "stop"
 CANCEL_NAME =   "cancel"
 RESUME_NAME =   "resume"
-PAUSE_NAME =    "pause"
+SWITCH_NAME =   "switch"
 ADD_NAME =      "add"
 STATUS_NAMES = ["status", "s"]
 HOURS_NAMES =  ["hours", "h"]
@@ -39,7 +39,7 @@ class Mode:
 	) -> None:
 		self.names = [names] if isinstance(names, str) else names
 		self.help = help
-		self.description = description
+		self.description = description or help
 		self.parents: List[argparse.ArgumentParser] = []
 
 
@@ -76,12 +76,13 @@ MODES: Dict[str, Mode] = {
 	START_NAME: Mode(START_NAME, help="Start the protocol"),
 	STOP_NAME: Mode(STOP_NAME, help="Stop the protocol"),
 	ADD_NAME: Mode(ADD_NAME, help="Add a protocol entry"),
-	PAUSE_NAME: Mode(
-		PAUSE_NAME,
+	SWITCH_NAME: Mode(
+		SWITCH_NAME,
 		help="Short-hand for stop & start",
 		description=(
-			"A short-hand for stop and start. 'pause A B' runs 'stop A', then 'start B'. "
-			"The flags are passed into stop, meaning they refer to the stopped run."
+			"A short-hand for stop and start. 'switch A B -c foo' runs 'stop A -c foo',"
+			" then 'start B'. 'switch A -c foo -m bar' runs 'stop A -c foo -m bar', then"
+			" 'start A'. Flags are passed to stop, meaning they refer to the stopped run."
 		),
 	),
 	CANCEL_NAME: Mode(CANCEL_NAME, help="Cancel the current run"),
@@ -96,7 +97,14 @@ MODES: Dict[str, Mode] = {
 			" For other ranges use the optional arguments."
 		)
 	),
-	DAY_NAME: Mode(DAY_NAME, help="Shorthand for \"list --include-active\""),
+	DAY_NAME: Mode(
+		DAY_NAME,
+		help="List the current day with all details.",
+		description=(
+			"List the current day with all details. Shorthand for "
+			'"list --include-active --with-breaks --list-empty"'
+		)
+	),
 	EDIT_NAMES[0]: Mode(
 		EDIT_NAMES,
 		help="Edit protocol records",
@@ -142,14 +150,14 @@ class Arguments:
 		# Parent parser for optional entry fields
 
 		category_message_parent = argparse.ArgumentParser(add_help=False)
-		category_message_parent.add_argument("--category", "-c", metavar="C",
+		category_message_parent.add_argument("-c", "--category", metavar="C",
 			help="Categorize the entry. Anything is allowed, but this will be used for summarization.")
-		category_message_parent.add_argument("--message", "-m", metavar="M",
+		category_message_parent.add_argument("-m", "--message", metavar="M",
 			help="Free-text description of the entry.")
 
 		MODES[STOP_NAME].parents.append(category_message_parent)
 		MODES[ADD_NAME].parents.append(category_message_parent)
-		MODES[PAUSE_NAME].parents.append(category_message_parent)
+		MODES[SWITCH_NAME].parents.append(category_message_parent)
 
 		# SINGLE TIME modes
 
@@ -167,15 +175,18 @@ class Arguments:
 
 		add_mode = MODES[ADD_NAME].add_as_parser(modes)
 		add_mode.set_defaults(func=program.add)
-		add_mode.add_argument("--date", "-d", metavar="DATE", help=date_help_text)
+		add_mode.add_argument("-d", "--date", metavar="DATE", help=date_help_text)
+		add_mode.add_argument("time_from", metavar="TIME", help="Start time. " + time_help_text)
+		add_mode.add_argument("time_to", metavar="TIME", help="End time. " + time_help_text)
 
-		pause_mode = MODES[PAUSE_NAME].add_as_parser(modes)
-		pause_mode.set_defaults(func=program.pause)
-
-		# add / pause have two time arguments
-		for double_time_mode in [add_mode, pause_mode]:
-			double_time_mode.add_argument("time_from", metavar="TIME", help="Start time. " + time_help_text)
-			double_time_mode.add_argument("time_to", metavar="TIME", help="End time. " + time_help_text)
+		switch_mode = MODES[SWITCH_NAME].add_as_parser(modes)
+		switch_mode.set_defaults(func=program.switch)
+		switch_mode.add_argument("time_s", metavar="TIME", nargs="+",
+			help=(
+				'Can be a single "switch time", or a separate "stop" and "restart" '
+				'time for a break in-between. ' + time_help_text
+			)
+		)
 
 		# STATE dependent modes
 
@@ -187,23 +198,23 @@ class Arguments:
 
 		status_mode = MODES[STATUS_NAMES[0]].add_as_parser(modes)
 		status_mode.set_defaults(func=program.status)
-		status_mode.add_argument("--oneline", "-o", action="store_true", help="Print status in one line.")
+		status_mode.add_argument("-o", "--oneline", action="store_true", help="Print status in one line.")
 
 		hours_mode = MODES[HOURS_NAMES[0]].add_as_parser(modes)
 		hours_mode.set_defaults(func=program.hours)
-		hours_mode.add_argument("--workday", "-d", action="store_true", dest="h_workday",
+		hours_mode.add_argument("-d", "--workday", action="store_true", dest="h_workday",
 			help="Also show the end time of a complete workday with respect to the week balance.")
-		hours_mode.add_argument("--balance", "-b", action="store_true", dest="h_balance",
+		hours_mode.add_argument("-b", "--balance", action="store_true", dest="h_balance",
 			help="Also show the current week balance, including all hours worked today.")
-		hours_mode.add_argument("--until", "-u", metavar="T", dest="h_until",
+		hours_mode.add_argument("-u", "--until", metavar="T", dest="h_until",
 			help="Also show the hours that will have been worked at the given time.")
 		hours_target = hours_mode.add_mutually_exclusive_group()
 		target_arg_help_text_stub = "Also show the end time for "
-		hours_target.add_argument("--target", "-t", metavar="H", dest="h_target", type=float,
+		hours_target.add_argument("-t", "--target", metavar="H", dest="h_target", type=float,
 			help=target_arg_help_text_stub + "a workday of the specified length in hours")
-		hours_target.add_argument("--eight", "-8", action="store_const", dest="h_target", const=8,
+		hours_target.add_argument("-8", "--eight", action="store_const", dest="h_target", const=8,
 			help=target_arg_help_text_stub + "an 8 hour day (equivalent to --target 8).")
-		hours_mode.add_argument("--no-pause", "-n", action="store_true", dest="h_no_pause",
+		hours_mode.add_argument("-n", "--no-pause", action="store_true", dest="h_no_pause",
 			help="Do not assume a pause when calculating the \"time finished\".")
 
 		# PROTOCOL interaction modes
@@ -211,18 +222,18 @@ class Arguments:
 		list_mode = MODES[LIST_NAMES[0]].add_as_parser(modes)
 		list_mode.set_defaults(func=program.list_entries)
 		list_mode_modes = list_mode.add_mutually_exclusive_group()
-		list_mode_modes.add_argument("--date", "-d", metavar="DATE", help=date_help_text)
-		list_mode_modes.add_argument("--yesterday", "-1", action="store_const", dest="date",
+		list_mode_modes.add_argument("-d", "--date", metavar="DATE", help=date_help_text)
+		list_mode_modes.add_argument("-1", "--yesterday", action="store_const", dest="date",
 			const="yesterday", help="Short-hand for --date yesterday.")
-		list_mode_modes.add_argument("--day", "-y", metavar="DAY",
+		list_mode_modes.add_argument("-y", "--day", metavar="DAY",
 			help="A weekday (full or abbreviated), such as \"Mon\", \"su\" or \"wednesday\".")
-		list_mode_modes.add_argument("--period", "-p", metavar="DATE", nargs=2, help="List a specified period.")
-		list_mode_modes.add_argument("--week", "-w", action="store_true", help="List the current week.")
-		list_mode_modes.add_argument("--month", "-m", action="store_true", help="List the current month.")
-		list_mode.add_argument("--list-empty", "-e", action="store_true", help="Include empty days.")
-		list_mode.add_argument("--include-active", "-i", action="store_true", help="Include the active run.")
-		list_mode.add_argument("--with-breaks", "-b", action="store_true", help="Also show break lengths.")
-		list_mode.add_argument("--only-time", "-t", action="store_true",
+		list_mode_modes.add_argument("-p", "--period", metavar="DATE", nargs=2, help="List a specified period.")
+		list_mode_modes.add_argument("-w", "--week", action="store_true", help="List the current week.")
+		list_mode_modes.add_argument("-m", "--month", action="store_true", help="List the current month.")
+		list_mode.add_argument("-e", "--list-empty", action="store_true", help="Include empty days.")
+		list_mode.add_argument("-i", "--include-active", action="store_true", help="Include the active run.")
+		list_mode.add_argument("-b", "--with-breaks", action="store_true", help="Also show break lengths.")
+		list_mode.add_argument("-t", "--only-time", action="store_true",
 			help="Only show record times and omit all optional record attributes.")
 
 		day_mode = MODES[DAY_NAME].add_as_parser(modes)
@@ -235,7 +246,7 @@ class Arguments:
 		remove_mode.set_defaults(func=program.remove)
 
 		for manipulation_mode in [edit_mode, remove_mode]:
-			manipulation_mode.add_argument("--date", "-d", metavar="DATE", help=date_help_text)
+			manipulation_mode.add_argument("-d", "--date", metavar="DATE", help=date_help_text)
 
 		# VACATION management
 
@@ -252,13 +263,13 @@ class Arguments:
 		config_mode = MODES[CONFIG_NAME].add_as_parser(modes)
 		config_mode.set_defaults(func=program.config)
 		config_mode_modes = config_mode.add_mutually_exclusive_group()
-		config_mode_modes.add_argument("--path", "-p", action="store_true",
+		config_mode_modes.add_argument("-p", "--path", action="store_true",
 			help="Default mode: Print the path of the runtime configuration file.")
-		config_mode_modes.add_argument("--create", "-c", action="store_true",
+		config_mode_modes.add_argument("-c", "--create", action="store_true",
 			help="Create a default runtime configuration with all currently active options.")
-		config_mode_modes.add_argument("--expected", "-e", action="store_true",
+		config_mode_modes.add_argument("-e", "--expected", action="store_true",
 			help="Print the contents of an expected runtime configuration file.")
-		config_mode_modes.add_argument("--see", "-s", choices=["dir", "holidays", "autopause"],
+		config_mode_modes.add_argument("-s", "--see", choices=["dir", "holidays", "autopause"],
 			help="Check how work is configured (see --help for options).")
 
 		rehash_mode = MODES[REHASH_NAME].add_as_parser(modes)

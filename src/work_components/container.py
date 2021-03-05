@@ -8,7 +8,7 @@ import os
 from typing import Dict, List, Optional
 
 from work_components import util
-from work_components.consts import TIME_FORMAT
+from work_components.consts import DATETIME_FORMAT, TIME_FORMAT
 
 ### Record container classes ###
 
@@ -54,7 +54,7 @@ class Record(object):
 
     def to_protocol_row(self) -> List[str]:
         """ Create a row for a protocol file from this record. """
-        format = lambda d: d.strftime(TIME_FORMAT)
+        format = lambda d: d.strftime(DATETIME_FORMAT)
         return [
             format(self.start),
             format(self.end),
@@ -141,7 +141,7 @@ class Record(object):
             # <MIGRATE-v2-to-v3> functionality. To be removed!
             start, end = row
             category = message = ""
-        parse = lambda x: dt.datetime.strptime(x, TIME_FORMAT)
+        parse = lambda x: dt.datetime.strptime(x, DATETIME_FORMAT)
         return Record(start=parse(start), end=parse(end), category=category, message=message)
 
     class UnmergeableError(Exception):
@@ -396,11 +396,9 @@ def sort_and_merge(entries: List[Record]) -> List[Record]:
             # Mergeable: Merge and store
             print(
                 "Info: Detected mergeable entries in protocol. Merging...\n"
-                f"  {last_record.strf(TIME_FORMAT)}"
-                f"    +"
-                f"  {next_record.strf(TIME_FORMAT)}"
-                f"    ="
-                f"  {merged_record.strf(TIME_FORMAT)}"
+                f"    {last_record.strf(TIME_FORMAT)}\n"
+                f"  + {next_record.strf(TIME_FORMAT)}\n"
+                f"  = {merged_record.strf(TIME_FORMAT)}"
             )
             result[last_insert] = merged_record
         except Record.UnmergeableError:

@@ -24,7 +24,8 @@ RC_FILE_PATH = os.path.expanduser("~/.workrc")
 
 # Formats
 DATE_FORMAT = "%Y-%m-%d"
-TIME_FORMAT = "%Y-%m-%d %H:%M"
+TIME_FORMAT = "%H:%M"
+DATETIME_FORMAT = "%Y-%m-%d %H:%M"
 
 # Patterns
 INFO_FILE_PATTERN = r"work-time-protocol/protocol-v(\d{1,2})/last-edit:(\d{4}-\d{2}-\d{2}\s\d{2}:\d{2})/hash:([^\n]+)\n"

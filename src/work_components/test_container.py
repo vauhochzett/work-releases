@@ -2,6 +2,7 @@
 """ Unit tests for util.py """
 
 import datetime as dt
+import pytest
 from typing import List, Tuple
 
 import work_components.container as container
@@ -109,11 +110,8 @@ def test_merge():
 	]
 
 	for first, second in unmergeable_test_cases:
-		try:
+		with pytest.raises(Record.UnmergeableError):
 			first.merge(second)
-			raise Exception("Expected exception not raised")
-		except Record.UnmergeableError:
-			continue
 
 
 def test_sort_and_merge():
@@ -247,11 +245,8 @@ def test_sort_and_merge_exception():
 	]
 
 	for input_list in test_cases:
-		try:
+		with pytest.raises(ValueError):
 			container.sort_and_merge(entries=input_list)
-			raise Exception("Expected exception not raised")
-		except ValueError:
-			continue
 
 
 def dt_today(hour:int, minute:int) -> dt.datetime:
