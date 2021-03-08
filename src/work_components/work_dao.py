@@ -3,24 +3,19 @@
 """ The DAO for the work module. """
 
 import datetime as dt
-import hashlib
-import os
 import pathlib
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
+import zlib
 
-from work_components import util
 from work_components.consts import (
-    DAY_FILE_PATTERN,
+    DATETIME_FORMAT,
     INFO_FILE_NAME,
+    INFO_FILE_CONTENT,
     INFO_FILE_PATTERN,
-    MONTH_DIR_PATTERN,
     PROTOCOL_DIRECTORY_NAME,
-    PROTOCOL_FILE_EXTENSION,
     PROTOCOL_VERSION,
     RUN_FILE_NAME,
-    DATETIME_FORMAT,
-    YEAR_DIR_PATTERN,
 )
 from work_components.container import (
     Protocol,
@@ -32,34 +27,36 @@ from work_components.container import (
 
 class WorkDao(object):
 
-    # work_directory (see work_components/consts.py)
-    # |- info.winf
-    # |- running.wtime
-    # |- records/
-    #    |- 2019/ ...
+    # work_directory        self.work_directory
+    # |- info.winf          self.info_file
+    # |- running.wtime      self.run_file
+    # |- records/           self.records_directory
+    #    |- 2019/ ...       –
+    #    |- ...             –
+    # |- vacations/         –
+    #    |- 2021.wvac       –
+    #    |- ...             –
+    #
+    # (see work_components/consts.py)
     def __init__(self, work_directory: str):
-        self.work_directory = work_directory
-        self.info_file_path = os.path.join(self.work_directory, INFO_FILE_NAME)
-        self.run_file_path = os.path.join(self.work_directory, RUN_FILE_NAME)
-        self.protocol_directory = os.path.join(
-            self.work_directory, PROTOCOL_DIRECTORY_NAME
+        self.work_directory: pathlib.Path = pathlib.Path(work_directory)
+        self.info_file: pathlib.Path = self.work_directory.joinpath(INFO_FILE_NAME)
+        self.run_file: pathlib.Path = self.work_directory.joinpath(RUN_FILE_NAME)
+        self.records_directory: pathlib.Path = self.work_directory.joinpath(
+            PROTOCOL_DIRECTORY_NAME
         )
-
-        # Important: We only parse here, as verification needs to be skippable for maintenance.
-        self.ifile_protocol_version: int
-        self.ifile_edit_date: dt.datetime
-        self.ifile_protocol_hash: str
-        self.ifile_protocol_version, self.ifile_edit_date, self.ifile_protocol_hash = self._parse_info_file()
 
     ### Interface ###
 
     def start_run(self, start_time: dt.datetime) -> None:
         """ Start a run at the given time. Raises on invalid operation. """
 
-        if os.path.lexists(self.run_file_path):
-            raise IOError(f'File "{self.run_file_path}" exists already! Could not create.')
+        if self.run_file.exists():
+            raise IOError(f'File "{self.run_file.resolve()}" exists already! Could not create.')
 
-        with open(self.run_file_path, "w") as time_file:
+        self._ensure_work_dir_exists()
+
+        with self.run_file.open(mode="w") as time_file:
             time_file.write(start_time.strftime(DATETIME_FORMAT))
 
     def stop_run(self, end_time: dt.datetime, category: str, message: str) -> None:
@@ -70,7 +67,7 @@ class WorkDao(object):
             raise RuntimeError("Tried to stop, but no run is active!")
 
         self.add_protocol_entry(start_time, end_time, category, message)
-        os.remove(self.run_file_path)
+        self.run_file.unlink()
 
     def add_protocol_entry(
         self, start_time: dt.datetime, end_time: dt.datetime, category: str, message: str
@@ -101,12 +98,12 @@ class WorkDao(object):
             message=message,
         ))
 
-        # Update the edit time and hash
+        # Update the edit time and checksum
         self.update_info_file()
 
     def cancel_run(self) -> None:
         """ Cancel any currently active run. """
-        os.remove(self.run_file_path)
+        self.run_file.unlink()
 
     def run_active(self) -> bool:
         """ Convenience function to check if a run is active. """
@@ -119,18 +116,18 @@ class WorkDao(object):
 		Returns: None if no run is active.
 		"""
 
-        if not os.path.lexists(self.run_file_path):
+        if not self.run_file.exists():
             return None
 
         content = None
-        with open(self.run_file_path, "r") as run_file:
+        with self.run_file.open(mode="r") as run_file:
             content = run_file.read()
 
         try:
             return dt.datetime.strptime(content, DATETIME_FORMAT)
         except ValueError:
             raise IOError(
-                f"Invalid run file! Please delete or fix. (Path: {self.run_file_path})"
+                f"Invalid run file! Please delete or fix. (Path: {self.run_file.resolve()})"
             )
 
     def has_entry(self, start_time: dt.datetime, end_time: dt.datetime = None) -> bool:
@@ -203,7 +200,10 @@ class WorkDao(object):
 
     def protocol_empty(self) -> bool:
         """ Fast check if the protocol is empty. """
-        return not os.path.lexists(self.protocol_directory) or not self._list_protocol_years()
+        if not self.records_directory.exists():
+            return True
+        protocol: Protocol = self._load_protocol()
+        return protocol.empty
 
     def ensure_protocol_integrity(self) -> None:
         """
@@ -215,17 +215,9 @@ class WorkDao(object):
 
         self._ensure_work_dir_exists()
 
-        years: List[int] = self._list_protocol_years()
-        protocol_folders_exist = bool(years)
         protocol: Protocol = self._load_protocol()
-        protocols_exist = bool(protocol.entries)
-
-        if protocol_folders_exist and not protocols_exist:
-            raise IOError(
-                "Protocol folders exist, but they don't contain any protocols. Please clean up the workspace."
-            )
-
-        protocol_info_exists = os.path.lexists(self.info_file_path)
+        protocols_exist: bool = not protocol.empty
+        protocol_info_exists: bool = self.info_file.exists()
 
         # If no protocols and no info file exist, they can be created safely.
         if not protocols_exist and not protocol_info_exists:
@@ -237,116 +229,106 @@ class WorkDao(object):
                 "A required file is missing! (Either the protocol or the protocol info file does not exist.)"
             )
 
+        ifile_protocol_version: int
+        ifile_protocol_checksum: int
+        ifile_protocol_version, _, ifile_protocol_checksum = self._parse_info_file()
+
         # Version as expected?
-        if self.ifile_protocol_version != PROTOCOL_VERSION:
+        if ifile_protocol_version != PROTOCOL_VERSION:
             raise IOError(
                 "Unexpected protocol version {}, expected {}".format(
-                    self.ifile_protocol_version, PROTOCOL_VERSION
+                    ifile_protocol_version, PROTOCOL_VERSION
                 )
             )
-        # Hash matches?
-        protocol_file_hash = self._get_protocol_hash()
-        if self.ifile_protocol_hash != protocol_file_hash:
+        # Checksum matches?
+        protocol_checksum: int = self._get_protocol_checksum()
+        if ifile_protocol_checksum != protocol_checksum:
             raise IOError(
-                "The info file contains a hash that does not correspond to the actual protocol file."
+                "The info file contains a checksum that does not correspond to the actual protocol file."
             )
 
-    def _parse_info_file(self) -> Tuple[int, dt.datetime, str]:
+    def _parse_info_file(self) -> Tuple[int, dt.datetime, int]:
         """ Parse and return info file fields. """
 
-        if not os.path.lexists(self.info_file_path):
-            return -1, dt.datetime(1900, 1, 1), ""
-
-        with open(self.info_file_path) as info_file:
+        with self.info_file.open(mode="r") as info_file:
             info_file_content: str = info_file.read()
             info_file_split: List[str] = info_file_content.split("/")
             info_file_match = re.fullmatch(INFO_FILE_PATTERN, info_file_content)
 
+        # <MIGRATE-info-file> functionality. To be removed in v0.95!
+        if re.fullmatch(
+            r"work-time-protocol/protocol-v(\d{1,2})/last-edit:(\d{4}-\d{2}-\d{2}\s\d{2}:\d{2})/hash:([^\n]+)\n",
+            info_file_content
+        ):
+            raise IOError("Old info file version detected. Please run `work rehash` once to update, then try again.")
+
         if not len(info_file_split) == 4 or not info_file_match:
-            raise IOError(f"Invalid info file at {self.info_file_path}")
+            raise IOError(f"Invalid info file at {self.info_file.resolve()}")
 
         parsed_version: int = int(info_file_match.group(1))
         parsed_edit_date: dt.datetime = dt.datetime.strptime(info_file_match.group(2), DATETIME_FORMAT)
-        parsed_hash: str = info_file_match.group(3)
+        parsed_checksum: int = int(info_file_match.group(3))
 
-        return parsed_version, parsed_edit_date, parsed_hash
+        return parsed_version, parsed_edit_date, parsed_checksum
 
 
     def update_info_file(self) -> None:
-        """ Update the info file with the current time and a new protocol file hash. """
+        """ Update the info file with the current time and a new protocol checksum. """
 
-        self.ifile_protocol_version = PROTOCOL_VERSION
-        self.ifile_edit_date = dt.datetime.now()
-        self.ifile_protocol_hash = self._get_protocol_hash()
-
-        content = "work-time-protocol/protocol-v{}/last-edit:{}/hash:{}\n".format(
-            self.ifile_protocol_version,
-            self.ifile_edit_date.strftime(DATETIME_FORMAT),
-            self.ifile_protocol_hash,
+        content = INFO_FILE_CONTENT.format(
+            PROTOCOL_VERSION,
+            dt.datetime.now().strftime(DATETIME_FORMAT),
+            self._get_protocol_checksum(),
         )
 
-        with open(self.info_file_path, "w") as info_file:
+        if not re.fullmatch(INFO_FILE_PATTERN, content):
+            raise RuntimeError("Info file generation produced erroneous output...")
+
+        with self.info_file.open(mode="w") as info_file:
             info_file.write(content)
 
     ### File I/O ###
 
-    def _get_protocol_hash(self) -> str:
-        """ Return a has hex digest representing the protocol. """
+    def _get_protocol_checksum(self) -> int:
+        """ Return an Adler-32 checksum representing the protocol. """
 
         content: List[str] = []
         protocol: Protocol = self._load_protocol()
-        # Hash all entries
         record: Record
+        # Entries are always given back in alphabetical order by year, month, and day
         for record in protocol.entries:
             content.append(repr(record))
 
-        hashbytes: bytes = ";".join(content).encode("utf-8")
-        hashdigest: str = hashlib.md5(hashbytes).hexdigest()
-        return hashdigest
+        checkbytes: bytes = ";".join(content).encode("utf-8")
+        checksum: int = zlib.adler32(checkbytes)
+        return checksum
 
     ### Protocol access (high level) ###
 
     def _load_protocol(self) -> Protocol:
         """ Load Protocol (lazily). """
-        return Protocol(directory=pathlib.Path(self.protocol_directory))
-
-    def _load_protocol_day(self, year: int, month: int, day: int) -> ProtocolDay:
-        """ Load protocol for the given day (lazily). """
-        return ProtocolDay(
-            date=dt.date(year=year, month=month, day=day),
-            path=os.path.join(self.protocol_directory, ProtocolMeta.relative_path(year=year, month=month, day=day)),
-        )
+        return Protocol(directory=self.records_directory)
 
     def _load_protocol_date(self, date: dt.date) -> ProtocolDay:
-        """ Interface for `_load_protocol_day()`. """
-        return self._load_protocol_day(year=date.year, month=date.month, day=date.day)
+        """ Load protocol for the given date (lazily). """
+        return ProtocolDay(
+            date=date,
+            protocol_directory=self.records_directory,
+        )
 
     ### File system I/O (low level) ###
 
     def _ensure_work_dir_exists(self) -> None:
         """ Ensure the work and protocol directories exist and create it if it doesn't. """
 
-        for directory in [self.work_directory, self.protocol_directory]:
-            if not os.path.lexists(directory):
-                print(f"Initialized the directory {directory}")
-            elif not os.path.isdir(directory):
+        directory: pathlib.Path
+        for directory in [self.work_directory, self.records_directory]:
+            if not directory.exists():
+                print(f"Initialized the directory {directory.resolve()}")
+            elif not directory.is_dir():
                 raise IOError(
-                    f"Directory path {directory} is taken by a file; please delete it."
+                    f"Directory path {directory.resolve()} is taken by a file; please delete it."
                 )
 
         # Nested creation (creates all parent directories, too)
-        os.makedirs(self.protocol_directory, exist_ok=True)
-
-    ### Protocol access ###
-
-    def _list_protocol_years(self) -> List[int]:
-        """ Return a list of all years in the protocol directory. """
-
-        protocol_directory_contents: List[os.DirEntry] = list(
-            os.scandir(self.protocol_directory)
-        )
-        return [
-            int(dir_entry.name)
-            for dir_entry in protocol_directory_contents
-            if dir_entry.is_dir() and re.fullmatch(YEAR_DIR_PATTERN, dir_entry.name)
-        ]
+        self.records_directory.mkdir(parents=True, exist_ok=True)

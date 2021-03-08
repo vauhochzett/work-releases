@@ -5,9 +5,9 @@ import os
 import os.path
 import sys
 from typing import List
-from work_components.arguments import Mode, NAME, MODES
-from work import VERSION
 
+from work import VERSION
+from work_components.arguments import MODES, NAME, Mode
 
 COMPLETIONS_DIR: str = "completions"
 

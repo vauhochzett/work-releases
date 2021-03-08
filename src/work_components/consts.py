@@ -28,7 +28,8 @@ TIME_FORMAT = "%H:%M"
 DATETIME_FORMAT = "%Y-%m-%d %H:%M"
 
 # Patterns
-INFO_FILE_PATTERN = r"work-time-protocol/protocol-v(\d{1,2})/last-edit:(\d{4}-\d{2}-\d{2}\s\d{2}:\d{2})/hash:([^\n]+)\n"
+INFO_FILE_CONTENT = "work-time-protocol/protocol-v{}/last-edit:{}/checksum:{}\n"
+INFO_FILE_PATTERN = INFO_FILE_CONTENT.format(r"(\d{1,2})", r"(\d{4}-\d{2}-\d{2}\s\d{2}:\d{2})", r"(\d+)")
 TIME_PATTERN = r"\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}"
 YEAR_DIR_PATTERN = r"\d{4}"
 MONTH_DIR_PATTERN = r"(0[1-9]|1[0-2])"

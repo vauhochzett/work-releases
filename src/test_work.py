@@ -5,15 +5,15 @@ import datetime as dt
 import math
 import random
 import tempfile
-from typing import List, Tuple
 from types import SimpleNamespace
+from typing import List, Tuple
 
-from work import Work, InvalidOperationWarning, RoundingMode
+from work import InvalidOperationWarning, RoundingMode, Work
 from work_components.arguments import (
+    ADD_NAME,
     START_NAME,
     STOP_NAME,
     SWITCH_NAMES,
-    ADD_NAME,
 )
 from work_components.container import Record
 

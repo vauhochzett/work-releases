@@ -10,12 +10,12 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from work_components import util
 from work_components.arguments import (
-	Arguments,
 	ADD_NAME,
 	MAINTENANCE_NAMES,
-	SWITCH_NAMES,
 	START_NAME,
 	STOP_NAME,
+	SWITCH_NAMES,
+	Arguments,
 )
 from work_components.consts import DIRECTORY, DIRECTORY_DEBUG
 from work_components.container import ProtocolMeta, Record
@@ -26,7 +26,7 @@ from work_components.work_dao import WorkDao
 assert sys.version_info >= (3, 8)
 
 
-VERSION:str = "0.93"
+VERSION:str = "0.94"
 
 # Formats
 TIME_FORMAT = "%H:%M"
@@ -1364,11 +1364,11 @@ class Work(object):
 
 
 	def _end_manipulation_mode(self, num_edited:int, verb:str) -> None:
-		""" Print result message, update info hash. """
+		""" Print result message, update checksum. """
 
 		print(verb.capitalize() + f" {num_edited} record{'s' if num_edited != 1 else ''}")
 
-		# Only update the info hash if we actually changed something (double-check)
+		# Only update the checksum if we actually changed something (double-check)
 		if num_edited > 0:
 			self.dao.update_info_file()
 
@@ -1417,13 +1417,13 @@ class Work(object):
 	# rehash #
 
 	def rehash(self, args) -> None:
-		""" Recompute the info file hash (after reconfirming). """
+		""" Recompute the info file checksum (after reconfirming). """
 
-		userSays:str = input("Do you really want to update the verification hash?"
+		userSays:str = input("Do you really want to update the verification checksum?"
 			+ " This will validate all possibly erroneous manual edits! [y/N]\n")
 		if userSays.lower() in "yj":
 			self.dao.update_info_file()
-			print("Hash updated")
+			print("Checksum updated")
 		else:
 			print("Cancelled")
 
@@ -1457,7 +1457,7 @@ class Work(object):
 		""" See configuration details. """
 
 		if s_target == "dir":
-			print(f"Protocol directory: {self.dao.protocol_directory}")
+			print(f"Records directory: {self.dao.records_directory}")
 		elif s_target == "holidays":
 			for d, h in self.configuration.reduced_hour_days.items():
 				h_string = "(" + str(h) + " hours)" if h else ""

@@ -11,7 +11,7 @@ from typing import Iterable, List, Optional, Tuple
 
 from work_components import util
 from work_components.consts import (
-    DATETIME_FORMAT, DAY_FILE_PATTERN,
+    DATETIME_FORMAT,
     TIME_FORMAT,
     YEAR_DIR_PATTERN,
     MONTH_DIR_PATTERN,
@@ -133,30 +133,27 @@ class Record(object):
 
     @staticmethod
     def from_protocol_row(row):
-        # type: (List[str]) -> Tuple[Record, bool]
+        # type: (List[str]) -> Record
         """
         Parse one row of a protocol file in the form of
         ["start", "end", "category", "message"].
-
-        <MIGRATE-v2-to-v3> Migrates old rows.
         """
 
-        protocol_v3: bool = True
+        if len(row) != 4:
+            # <MIGRATE-v2-to-v3> functionality. To be removed in v0.95!
+            raise IOError(
+                f"Detected old protocol version in row: {row}.\n"
+                "Please migrate using v0.93 and then try again."
+            )
 
         start: str
         end: str
         category: str
         message: str
-        if len(row) != 4:
-            # <MIGRATE-v2-to-v3> functionality. To be removed in v1!
-            protocol_v3 = False
-            start, end = row
-            category = message = ""
-        else:
-            start, end, category, message = row
+        start, end, category, message = row
 
         parse = lambda x: dt.datetime.strptime(x, DATETIME_FORMAT)
-        return Record(start=parse(start), end=parse(end), category=category, message=message), protocol_v3
+        return Record(start=parse(start), end=parse(end), category=category, message=message)
 
     class UnmergeableError(Exception):
         def __init__(self, msg):
@@ -175,6 +172,13 @@ class ProtocolMeta(object):
     def entries(self) -> Iterable[Record]:
         """ The entries in this object's range. """
         raise NotImplementedError()
+
+    @property
+    def empty(self) -> bool:
+        """ Fast check if this container has entries. """
+        for _ in self.entries:
+            return False
+        return True
 
     def add(self, record: Record) -> None:
         """ Add an entry to this object. """
@@ -210,17 +214,19 @@ class ProtocolMeta(object):
 class ProtocolDay(ProtocolMeta):
     """ Container for a protocol day. Ensures validity on creation. """
 
-    def __init__(self, date: dt.date, path: str):
+    def __init__(self, date: dt.date, protocol_directory: pathlib.Path):
         """ Ctor. """
         self._date = date
-        self._path = path
+        self._path = protocol_directory.joinpath(self.relative_path(
+            year=date.year, month=date.month, day=date.day
+        ))
 
     @property
     def date(self) -> dt.date:
         return self._date
 
     @property
-    def path(self) -> str:
+    def path(self) -> pathlib.Path:
         return self._path
 
     @property
@@ -232,22 +238,16 @@ class ProtocolDay(ProtocolMeta):
 
         entries: List[Record] = []
 
-        protocol_v3: bool = True
-
         # "If csvfile is a file object, it should be opened with newline=''."
         # See: https://docs.python.org/3/library/csv.html
         with open(self.path, "r", newline="") as protocol_file:
             reader = csv.reader(protocol_file)
             for row in reader:
-                record, pv3 = Record.from_protocol_row(row)
+                record = Record.from_protocol_row(row)
                 entries.append(record)
-                protocol_v3 &= pv3
 
         if 0 == len(entries):
             raise IOError(f"Empty protocol file on disk: {self.path}")
-
-        if not protocol_v3:
-            self._write_out(entries)
 
         return entries
 
@@ -316,9 +316,26 @@ class Protocol(ProtocolMeta):
     @property
     def days(self) -> Iterable[ProtocolDay]:
         """ A list of days in the protocol. """
-        for year in Protocol._iterate_dir(self.directory, YEAR_DIR_PATTERN, "year"):
-            for month in Protocol._iterate_dir(year, MONTH_DIR_PATTERN, "month"):
-                for child in month.iterdir():
+        for year in Protocol._iterate_dir(
+            self.directory,
+            YEAR_DIR_PATTERN,
+            "year",
+            remove_parent_if_empty=False,
+        ):
+            for month in Protocol._iterate_dir(
+                year,
+                MONTH_DIR_PATTERN,
+                "month",
+                remove_parent_if_empty=True,
+            ):
+                children: List[pathlib.Path] = sorted(month.iterdir(), key=lambda c: c.name)
+
+                if not children:
+                    month.rmdir()
+                    print(f"Info: Removed empty directory {month.resolve()}.")
+                    continue
+
+                for child in children:
                     if not child.is_file():
                         raise IOError(
                             "Dirty protocol directory; expected day files, "
@@ -332,21 +349,36 @@ class Protocol(ProtocolMeta):
                             f"Expected pattern: {DAY_FILE_PATTERN}"
                         )
                     yield ProtocolDay(
-                        date=dt.date(year=int(year.name), month=int(month.name), day=int(match.group(1))),
-                        path=str(child.resolve()),
+                        date=dt.date(
+                            year=int(year.name),
+                            month=int(month.name),
+                            day=int(match.group(1))
+                        ),
+                        protocol_directory=self.directory,
                     )
 
     @staticmethod
     def _iterate_dir(
         parent: pathlib.Path,
         child_pattern: str,
-        name_for_error: str
+        name_for_error: str,
+        remove_parent_if_empty: bool,
     ) -> Iterable[pathlib.Path]:
         """
-        Iterate over the given directories children.
+        Iterate over the given directories' children in alphabetical order.
+
         Ensures that only sub-directories of the given pattern exist.
+        Deletes parent if empty.
         """
-        for child in parent.iterdir():
+
+        children: List[pathlib.Path] = sorted(parent.iterdir(), key=lambda c: c.name)
+
+        if remove_parent_if_empty and not children:
+            parent.rmdir()
+            print(f"Info: Removed empty directory {parent.resolve()}.")
+            return
+
+        for child in children:
             if not child.is_dir():
                 raise IOError(
                     f"Dirty protocol directory; expected {name_for_error} folders, "

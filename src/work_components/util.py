@@ -2,8 +2,8 @@
 
 """ Utils for the work module. """
 
-from collections import Counter
 import datetime as dt
+from collections import Counter
 from typing import List, Optional
 
 

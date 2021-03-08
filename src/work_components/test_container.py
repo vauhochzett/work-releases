@@ -2,12 +2,13 @@
 """ Unit tests for util.py """
 
 import datetime as dt
-import pytest
 import os.path
 from typing import List, Optional, Tuple
 
+import pytest
+
 import work_components.container as container
-from work_components.container import Record, ProtocolMeta
+from work_components.container import ProtocolMeta, Record
 
 
 def test_merge():

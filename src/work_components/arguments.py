@@ -121,7 +121,7 @@ MODES: Dict[str, Mode] = {
 		description="Manage vacation days. Default mode: --list"
 	),
 	CONFIG_NAME: Mode(CONFIG_NAME, help="Check and interact with the configuration"),
-	REHASH_NAME: Mode(REHASH_NAME, help="Recompute verification hash after manual edits"),
+	REHASH_NAME: Mode(REHASH_NAME, help="Recompute verification checksum after manual edits"),
 }
 
 

@@ -3,10 +3,10 @@
 """ Unit tests for work_dao """
 
 import datetime as dt
-import os
 import pathlib
+from typing import List
+
 import pytest
-from typing import List, Optional, Tuple
 
 from work_components.container import Record
 from work_components.work_dao import WorkDao
