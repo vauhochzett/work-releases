@@ -38,6 +38,14 @@
 			"args": ["-d", "list", "--date", "12."]
 		},
 		{
+			"name": "work list --period 1.1.1900 31.12.2100",
+			"type": "python",
+			"request": "launch",
+			"program": "${workspaceFolder}/work.py",
+			"console": "integratedTerminal",
+			"args": ["-d", "list", "--period", "1.1.1900", "31.12.2100"]
+		},
+		{
 			"name": "work hours",
 			"type": "python",
 			"request": "launch",
@@ -60,6 +68,14 @@
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
 			"args": ["-d", "hours", "-db8u", "23"]
+		},
+		{
+			"name": "pytest",
+			"type": "python",
+			"request": "launch",
+			"module": "pytest",
+			"cwd": "${workspaceRoot}",
+			"console": "integratedTerminal",
 		},
 		{
 			"name": "Python: Current File (Integrated Terminal)",

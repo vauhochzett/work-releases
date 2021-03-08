@@ -50,7 +50,7 @@ def test_start_stop_cancel(tmp_work_dao: WorkDao):
 	)
 
 	# Expected outcome: We have an entry from 12:00 to 12:30
-	actual_entries: List[Record] = tmp_work_dao.get_entries_date(dt.date(2021, 3, 5))
+	actual_entries: List[Record] = tmp_work_dao.get_entries(date=base_date)
 	expected_entries: List[Record] = [Record(
 		start=start_time, end=end_time, category=category, message=message
 	)]
@@ -114,7 +114,7 @@ def test_get_start_time(tmp_work_dao: WorkDao):
 
 
 def test_get_entries_has_entry(tmp_work_dao: WorkDao):
-	""" Tests for get_entries(), get_entries_date(), has_entry(), protocol_empty() """
+	""" Tests for get_entries(), has_entry(), protocol_empty() """
 
 	# No entries yet...
 	# ...so this should be True
@@ -129,7 +129,7 @@ def test_get_entries_has_entry(tmp_work_dao: WorkDao):
 
 	# ...so this should return an empty list
 	assert [] == tmp_work_dao.get_entries()
-	assert [] == tmp_work_dao.get_entries(year=2020, month=12, day=24)
+	assert [] == tmp_work_dao.get_entries(date=dt.date(year=2020, month=12, day=24))
 
 	entry_to_find_2010: Record = Record(
 		dt.datetime(2010,  1,  1, 10,  0), dt.datetime(2010,  1,  1, 12,  0), "", ""
@@ -183,81 +183,16 @@ def test_get_entries_has_entry(tmp_work_dao: WorkDao):
 	# protocol_empty()
 	assert False == tmp_work_dao.protocol_empty()
 
-	# get_entries_date()
-	assert [entry_to_find_2025] == tmp_work_dao.get_entries_date(date=entry_to_find_2025.start.date())
-
 	# get_entries()
 	# Specify all fields to find a specific day
-	entry_to_find_2010_date: dt.date = entry_to_find_2010.start.date()
-	assert [entry_to_find_2010] == tmp_work_dao.get_entries(
-		year=entry_to_find_2010_date.year,
-		month=entry_to_find_2010_date.month,
-		day=entry_to_find_2010_date.day,
-	)
+	assert [entry_to_find_2010] == tmp_work_dao.get_entries(date=entry_to_find_2010.start.date())
+	assert [entry_to_find_2025] == tmp_work_dao.get_entries(date=entry_to_find_2025.start.date())
 
 	# Specify year, month, day to find exact date
-	assert 2 == len(tmp_work_dao.get_entries(year=2020, month=12, day=12))
+	assert 2 == len(tmp_work_dao.get_entries(dt.date(year=2020, month=12, day=12)))
 
-	# Specify year and month to find complete month
-	assert 3 == len(tmp_work_dao.get_entries(year=2020, month=12))
+	# TODO: RANGE ARGUMENT Specify year and month to find complete month
+	# assert 3 == len(tmp_work_dao.get_entries(year=2020, month=12))
 
-	# Specify only year for all entries that year
-	assert 4 == len(tmp_work_dao.get_entries(year=2020))
-
-
-def test_get_path_for(tmp_work_dao: WorkDao):
-	""" Regression tests for WorkDao()._get_path_for() """
-
-	# _get_path_for(self, year:int = None, month:int = None, day:int = None)
-
-	protocol_dir: str = tmp_work_dao.protocol_directory
-
-	test_cases:List[Tuple[Optional[int], Optional[int], Optional[int], str]] = [
-		# Some corner cases
-		(2000,  1,  1, os.path.join(protocol_dir, "2000", "01", "01.wprot")),
-		(2020,  2, 29, os.path.join(protocol_dir, "2020", "02", "29.wprot")),
-		(2100, 12, 31, os.path.join(protocol_dir, "2100", "12", "31.wprot")),
-		# Full paths (normal)
-		(2019,  3,  9, os.path.join(protocol_dir, "2019", "03", "09.wprot")),
-		(2019, 10, 15, os.path.join(protocol_dir, "2019", "10", "15.wprot")),
-		# Year + month: Directory, so it ends in a slash
-		(1999,  4, None, os.path.join(protocol_dir, "1999", "04/")),
-		(2018, 10, None, os.path.join(protocol_dir, "2018", "10/")),
-		# Year: Directory, so it ends in a slash
-		(1900, None, None, os.path.join(protocol_dir, "1900/")),
-		(2099, None, None, os.path.join(protocol_dir, "2099/")),
-	]
-
-	for y, m, d, expected_result in test_cases:
-		actual_result = tmp_work_dao._get_path_for(year=y, month=m, day=d)
-		assert expected_result == actual_result
-
-	# We always need all higher-order values; for month, we need year; for day, we need month and year.
-	# Accordingly, these cases should all raise a TypeError.
-	throwing_test_cases:List[Tuple[Optional[int], Optional[int], Optional[int]]] = [
-		(None, 1, None),
-		(None, None, 1),
-		(None, 12, 1),
-		(2020, None, 25),
-	]
-
-	for y, m, d in throwing_test_cases:
-		with pytest.raises(TypeError):
-			tmp_work_dao._get_path_for(year=y, month=m, day=d)
-
-
-def test_get_protocol_file_name(tmp_work_dao):
-	test_cases:List[Tuple[int, str]] = [
-		( 1, "01.wprot"),
-		( 5, "05.wprot"),
-		( 9, "09.wprot"),
-		(10, "10.wprot"),
-		(11, "11.wprot"),
-		(21, "21.wprot"),
-		(29, "29.wprot"),
-		(31, "31.wprot"),
-	]
-
-	for day_int, expected_result in test_cases:
-		actual_result = tmp_work_dao._get_protocol_file_name(day_int)
-		assert expected_result == actual_result
+	# TODO: RANGE ARGUMENT Specify only year for all entries that year
+	# assert 4 == len(tmp_work_dao.get_entries(year=2020))

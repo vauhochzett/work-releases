@@ -3,10 +3,11 @@
 
 import datetime as dt
 import pytest
-from typing import List, Tuple
+import os.path
+from typing import List, Optional, Tuple
 
 import work_components.container as container
-from work_components.container import Record
+from work_components.container import Record, ProtocolMeta
 
 
 def test_merge():
@@ -112,6 +113,45 @@ def test_merge():
 	for first, second in unmergeable_test_cases:
 		with pytest.raises(Record.UnmergeableError):
 			first.merge(second)
+
+
+def test_relative_path():
+	""" Regression tests for ProtocolMeta.relative_path() """
+
+	# relative_path(year:int = None, month:int = None, day:int = None)
+
+	test_cases:List[Tuple[Optional[int], Optional[int], Optional[int], str]] = [
+		# Some corner cases
+		(2000,  1,  1, os.path.join("2000", "01", "01.wprot")),
+		(2020,  2, 29, os.path.join("2020", "02", "29.wprot")),
+		(2100, 12, 31, os.path.join("2100", "12", "31.wprot")),
+		# Full paths (normal)
+		(2019,  3,  9, os.path.join("2019", "03", "09.wprot")),
+		(2019, 10, 15, os.path.join("2019", "10", "15.wprot")),
+		# Year + month: Directory, so it ends in a slash
+		(1999,  4, None, os.path.join("1999", "04/")),
+		(2018, 10, None, os.path.join("2018", "10/")),
+		# Year: Directory, so it ends in a slash
+		(1900, None, None, os.path.join("1900/")),
+		(2099, None, None, os.path.join("2099/")),
+	]
+
+	for y, m, d, expected_result in test_cases:
+		actual_result = ProtocolMeta.relative_path(year=y, month=m, day=d)
+		assert expected_result == actual_result
+
+	# We always need all higher-order values; for month, we need year; for day, we need month and year.
+	# Accordingly, these cases should all raise a TypeError.
+	throwing_test_cases:List[Tuple[Optional[int], Optional[int], Optional[int]]] = [
+		(None, 1, None),
+		(None, None, 1),
+		(None, 12, 1),
+		(2020, None, 25),
+	]
+
+	for y, m, d in throwing_test_cases:
+		with pytest.raises(TypeError):
+			ProtocolMeta.relative_path(year=y, month=m, day=d)
 
 
 def test_sort_and_merge():

@@ -13,7 +13,7 @@ from work_components.arguments import (
 	Arguments,
 	ADD_NAME,
 	MAINTENANCE_NAMES,
-	SWITCH_NAME,
+	SWITCH_NAMES,
 	START_NAME,
 	STOP_NAME,
 )
@@ -26,7 +26,7 @@ from work_components.work_dao import WorkDao
 assert sys.version_info >= (3, 8)
 
 
-VERSION:str = "0.92"
+VERSION:str = "0.93"
 
 # Formats
 TIME_FORMAT = "%H:%M"
@@ -81,26 +81,6 @@ class Work(object):
 			# Connect DAO with normal or debug dir and load RC file
 			self.base_dir = DIRECTORY if not args.debug else DIRECTORY_DEBUG
 			self._reinit(base_dir=self.base_dir)
-
-			# <MIGRATE-v2-to-v3> functionality. To be removed!
-			if self.dao.ifile_protocol_version == 2:
-				print("Protocol version 2 detected – migrating...")
-				self.dao.migrate()
-				self.dao.update_info_file()
-
-				print("""
-               ___        __  __                   _____
-      _   __  |__ \       \ \ \ \         _   __  |__  /
-     | | / /  __/ /        \ \ \ \       | | / /   /_ <
-     | |/ /  / __/         / / / /       | |/ /  ___/ /
-     |___/  /____/        /_/ /_/        |___/  /____/
-
-             <welcome to the next generation>
-
-				""")
-
-				print("Protocol upgraded to version 3! Please try again.")
-				sys.exit(1)
 
 			# Only verify the protocol and state for non-maintenance modes
 			if args.mode not in MAINTENANCE_NAMES:
@@ -213,7 +193,7 @@ class Work(object):
 	def get_time_from_and_to(self, args, baseline_date:dt.date) -> Tuple[dt.datetime, dt.datetime]:
 		""" Resolve the from and to time arguments. """
 
-		if args.mode not in [ADD_NAME, SWITCH_NAME]:
+		if args.mode not in [ADD_NAME, *SWITCH_NAMES]:
 			raise ValueError("Expecting add or switch mode!")
 
 		# Add and pause work in reverse: when adding / pausing with "now now" at 12:50, we
@@ -666,7 +646,7 @@ class Work(object):
 			raise InvalidOperationWarning.cant("resume run", "a run is currently active")
 
 		protocol:ProtocolMeta = self.dao.get_container(dt.date.today())
-		records_today:List[Record] = protocol.get_entries()
+		records_today:List[Record] = list(protocol.entries)
 
 		if not records_today:
 			raise InvalidOperationWarning.cant("resume run", "no records stored for today")
@@ -709,7 +689,7 @@ class Work(object):
 			return
 
 		total_minutes_worked = minutes_protocol + minutes_active_run
-		entries_today:List[Record] = self.dao.get_entries_date(today)
+		entries_today:List[Record] = self.dao.get_entries(date=today)
 		output += "\n> " + self._timedelta_str(total_minutes_worked) + " worked until now – "
 		if minutes_protocol > 0:
 			num:int = len(entries_today)
@@ -1122,7 +1102,7 @@ class Work(object):
 		total_number_of_records:int = 0
 		total_minutes_worked:float = 0.0
 		for day in days:
-			records:List[Record] = self.dao.get_entries_date(day)
+			records:List[Record] = self.dao.get_entries(date=day)
 
 			active_run_to_include: Optional[Record] = None
 			if active_run is not None and active_run.start.date() == day:
@@ -1353,7 +1333,7 @@ class Work(object):
 
 		date:dt.date = self.get_date(args)
 		protocol:ProtocolMeta = self.dao.get_container(date=date)
-		records:List[Record] = protocol.get_entries()
+		records:List[Record] = list(protocol.entries)
 		date_readable:str = self._readable_d(date)
 
 		if not records:
@@ -1519,7 +1499,7 @@ class Work(object):
 
 	def _minutes_logged_on(self, requested_date:dt.date) -> float:
 		""" Return the minutes logged on the requested date. """
-		the_days_records:List[Record] = self.dao.get_entries_date(requested_date)
+		the_days_records:List[Record] = self.dao.get_entries(date=requested_date)
 		return self._minutes_worked(the_days_records)
 
 
@@ -1561,7 +1541,7 @@ class Work(object):
 		Sums up all gaps between protocol entries, also taking into account the active run.
 		"""
 
-		records:List[Record] = self.dao.get_entries_date(dt.date.today())
+		records:List[Record] = self.dao.get_entries(date=dt.date.today())
 
 		# If a run is active, it is added as a theoretical entry
 		active_start:Optional[dt.datetime] = self.dao.get_start_time()

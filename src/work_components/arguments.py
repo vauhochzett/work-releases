@@ -13,7 +13,7 @@ START_NAME =    "start"
 STOP_NAME =     "stop"
 CANCEL_NAME =   "cancel"
 RESUME_NAME =   "resume"
-SWITCH_NAME =   "switch"
+SWITCH_NAMES = ["switch", "pause"]
 ADD_NAME =      "add"
 STATUS_NAMES = ["status", "s"]
 HOURS_NAMES =  ["hours", "h"]
@@ -76,8 +76,8 @@ MODES: Dict[str, Mode] = {
 	START_NAME: Mode(START_NAME, help="Start the protocol"),
 	STOP_NAME: Mode(STOP_NAME, help="Stop the protocol"),
 	ADD_NAME: Mode(ADD_NAME, help="Add a protocol entry"),
-	SWITCH_NAME: Mode(
-		SWITCH_NAME,
+	SWITCH_NAMES[0]: Mode(
+		SWITCH_NAMES,
 		help="Short-hand for stop & start",
 		description=(
 			"A short-hand for stop and start. 'switch A B -c foo' runs 'stop A -c foo',"
@@ -157,7 +157,7 @@ class Arguments:
 
 		MODES[STOP_NAME].parents.append(category_message_parent)
 		MODES[ADD_NAME].parents.append(category_message_parent)
-		MODES[SWITCH_NAME].parents.append(category_message_parent)
+		MODES[SWITCH_NAMES[0]].parents.append(category_message_parent)
 
 		# SINGLE TIME modes
 
@@ -179,7 +179,7 @@ class Arguments:
 		add_mode.add_argument("time_from", metavar="TIME", help="Start time. " + time_help_text)
 		add_mode.add_argument("time_to", metavar="TIME", help="End time. " + time_help_text)
 
-		switch_mode = MODES[SWITCH_NAME].add_as_parser(modes)
+		switch_mode = MODES[SWITCH_NAMES[0]].add_as_parser(modes)
 		switch_mode.set_defaults(func=program.switch)
 		switch_mode.add_argument("time_s", metavar="TIME", nargs="+",
 			help=(

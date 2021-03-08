@@ -5,10 +5,19 @@
 import csv
 import datetime as dt
 import os
-from typing import Dict, List, Optional
+import pathlib
+import re
+from typing import Iterable, List, Optional, Tuple
 
 from work_components import util
-from work_components.consts import DATETIME_FORMAT, TIME_FORMAT
+from work_components.consts import (
+    DATETIME_FORMAT, DAY_FILE_PATTERN,
+    TIME_FORMAT,
+    YEAR_DIR_PATTERN,
+    MONTH_DIR_PATTERN,
+    DAY_FILE_PATTERN,
+    PROTOCOL_FILE_EXTENSION,
+)
 
 ### Record container classes ###
 
@@ -124,25 +133,30 @@ class Record(object):
 
     @staticmethod
     def from_protocol_row(row):
-        # type: (List[str]) -> Record
+        # type: (List[str]) -> Tuple[Record, bool]
         """
         Parse one row of a protocol file in the form of
         ["start", "end", "category", "message"].
 
-        <MIGRATE-v2-to-v3> Parsing is more lenient and allows protocol v2 entries of the form ["start", "end"] as well.
+        <MIGRATE-v2-to-v3> Migrates old rows.
         """
+
+        protocol_v3: bool = True
+
         start: str
         end: str
         category: str
         message: str
-        if len(row) == 4:
-            start, end, category, message = row
-        else:
-            # <MIGRATE-v2-to-v3> functionality. To be removed!
+        if len(row) != 4:
+            # <MIGRATE-v2-to-v3> functionality. To be removed in v1!
+            protocol_v3 = False
             start, end = row
             category = message = ""
+        else:
+            start, end, category, message = row
+
         parse = lambda x: dt.datetime.strptime(x, DATETIME_FORMAT)
-        return Record(start=parse(start), end=parse(end), category=category, message=message)
+        return Record(start=parse(start), end=parse(end), category=category, message=message), protocol_v3
 
     class UnmergeableError(Exception):
         def __init__(self, msg):
@@ -157,16 +171,9 @@ class ProtocolMeta(object):
         self._path = "NOT_DEFINED"
         raise NotImplementedError()
 
-    def migrate(self) -> None:
-        """ <MIGRATE-v2-to-v3> Migrate the stored entries from the stored protocol version to the current version. """
-        raise NotImplementedError()
-
-    def get_path(self) -> str:
-        """ Access the path to this object's file system element. """
-        return self._path
-
-    def get_entries(self) -> List[Record]:
-        """ Access the entries in this object's range. """
+    @property
+    def entries(self) -> Iterable[Record]:
+        """ The entries in this object's range. """
         raise NotImplementedError()
 
     def add(self, record: Record) -> None:
@@ -181,75 +188,93 @@ class ProtocolMeta(object):
         """ Replace an entry in this object. """
         raise NotImplementedError()
 
-    def flush(self) -> None:
-        """ Ensure that the cache is flushed to disk. """
-        raise NotImplementedError()
+    @staticmethod
+    def relative_path(
+        year: int = None, month: int = None, day: int = None
+    ) -> str:
+        """
+        Return any protocol path, up to an individual file.
+
+        Path is relative to the protocol directory.
+        """
+
+        util.verify_date_arguments(year, month, day)
+
+        year_dir: str = str(year) if year is not None else ""
+        month_dir: str = f"{month:0>2}" if month is not None else ""
+        day_file: str = "{:0>2}.{}".format(day, PROTOCOL_FILE_EXTENSION) if day is not None else ""
+
+        return os.path.join(year_dir, month_dir, day_file)
 
 
 class ProtocolDay(ProtocolMeta):
     """ Container for a protocol day. Ensures validity on creation. """
 
-    def __init__(self, year: int, month: int, day: int, path: str):
+    def __init__(self, date: dt.date, path: str):
         """ Ctor. """
-        util.verify_date_arguments(year=year, month=month, day=day)
-
-        self.year = year
-        self.month = month
-        self.day = day
+        self._date = date
         self._path = path
 
-    def migrate(self) -> None:
-        """ <MIGRATE-v2-to-v3> Migrate the stored entries from the stored protocol version to the current version. """
-        # The Record does the heavy lifting, as it can load v2 and v3 entries and always stores as v3.
-        # Therefore we only need to write out.
-        records: List[Record] = self.get_entries()
-        self._write_out(records)
+    @property
+    def date(self) -> dt.date:
+        return self._date
 
-    def get_entries(self) -> List[Record]:
-        """ Access the entries on this day. """
+    @property
+    def path(self) -> str:
+        return self._path
 
-        if not os.path.lexists(self.get_path()):
+    @property
+    def entries(self) -> List[Record]:
+        """ The entries on this day. """
+
+        if not os.path.lexists(self.path):
             return []
 
         entries: List[Record] = []
 
+        protocol_v3: bool = True
+
         # "If csvfile is a file object, it should be opened with newline=''."
         # See: https://docs.python.org/3/library/csv.html
-        with open(self.get_path(), "r", newline="") as protocol_file:
+        with open(self.path, "r", newline="") as protocol_file:
             reader = csv.reader(protocol_file)
             for row in reader:
-                record = Record.from_protocol_row(row)
+                record, pv3 = Record.from_protocol_row(row)
                 entries.append(record)
+                protocol_v3 &= pv3
 
         if 0 == len(entries):
-            raise IOError(f"Empty protocol file on disk: {self.get_path()}")
+            raise IOError(f"Empty protocol file on disk: {self.path}")
+
+        if not protocol_v3:
+            self._write_out(entries)
 
         return entries
 
     def add(self, record: Record) -> None:
         """ Store a new entry on disk. Rewrites the file. """
 
-        if record.start.date() != self._date() or record.end.date() != self._date():
+        if record.start.date() != self.date or record.end.date() != self.date:
             raise IOError("Given start or end time lie on a different day!")
 
-        entries: List[Record] = self.get_entries()
+        entries: List[Record] = self.entries
         entries.append(record)
         try:
             entries_processed: List[Record] = sort_and_merge(entries)
         except ValueError as ve:
-            raise ValueError(f"{str(ve)}\nIn file: {self.get_path()}")
+            raise ValueError(f"{str(ve)}\nIn file: {self.path}")
 
         self._write_out(records=entries_processed)
 
     def remove(self, record: Record) -> None:
         """ Remove a record from the protocol. Raises if it does not exist. """
 
-        entries: List[Record] = self.get_entries()
+        entries: List[Record] = self.entries
         entries.remove(record)
 
         # If no entries remain, remove the empty file on disk.
         if 0 == len(entries):
-            os.remove(self.get_path())
+            os.remove(self.path)
             return
 
         self._write_out(records=entries)
@@ -259,105 +284,81 @@ class ProtocolDay(ProtocolMeta):
         self.remove(record)
         self.add(new_record)
 
-    def flush(self) -> None:
-        """ Ensure that the cache is flushed to disk. """
-        # Currently, no caching is implemented
-        pass
-
-    def _date(self) -> dt.date:
-        return dt.date(year=self.year, month=self.month, day=self.day)
-
     def _write_out(self, records: List[Record]) -> None:
         """ Write the given records to the file. Overwrites contents. """
 
         # Ensure a protocol directory exists only when actually writing to it
-        os.makedirs(os.path.dirname(self.get_path()), exist_ok=True)
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
 
         # "If csvfile is a file object, it should be opened with newline=''."
         # See: https://docs.python.org/3/library/csv.html
-        with open(self.get_path(), "w", newline="") as protocol_file:
+        with open(self.path, "w", newline="") as protocol_file:
             protocol_writer = csv.writer(protocol_file, lineterminator=os.linesep)
             for record in records:
                 row: List[str] = record.to_protocol_row()
                 protocol_writer.writerow(row)
 
 
-class ProtocolMonth(ProtocolMeta):
-    """ Container for a protocol month. """
-
-    def __init__(
-        self, year: int, month: int, days_p: Dict[int, ProtocolDay], path: str
-    ):
-        """ Ctor. """
-        util.verify_date_arguments(year=year, month=month)
-
-        self.year = year
-        self.month = month
-        self.days_p = days_p
-        self._path = path
-
-    def migrate(self) -> None:
-        """ <MIGRATE-v2-to-v3> Migrate the stored entries from the stored protocol version to the current version. """
-        for dp in self.days_p.values():
-            dp.migrate()
-
-    def get_entries(self) -> List[Record]:
-        """ Access the entries from this month. """
-
-        entries: List[Record] = []
-        for dp in self.days_p.values():
-            entries.extend(dp.get_entries())
-
-        return entries
-
-
-class ProtocolYear(ProtocolMeta):
-    """ Container for a protocol year. """
-
-    def __init__(self, year: int, months_p: Dict[int, ProtocolMonth], path: str):
-        """ Ctor. """
-        util.verify_date_arguments(year=year)
-
-        self.year = year
-        self.months_p = months_p
-        self._path = path
-
-    def migrate(self) -> None:
-        """ <MIGRATE-v2-to-v3> Migrate the stored entries from the stored protocol version to the current version. """
-        for mp in self.months_p.values():
-            mp.migrate()
-
-    def get_entries(self) -> List[Record]:
-        """ Access the entries from this year. """
-
-        entries: List[Record] = []
-        for mp in self.months_p.values():
-            entries.extend(mp.get_entries())
-
-        return entries
-
-
 class Protocol(ProtocolMeta):
     """ Container for the protocol. """
 
-    def __init__(self, years_p: Dict[int, ProtocolYear], path: str):
+    def __init__(self, directory: pathlib.Path):
         """ Ctor. """
-        self.years_p = years_p
-        self._path = path
+        self.directory: pathlib.Path = directory
 
-    def migrate(self) -> None:
-        """ <MIGRATE-v2-to-v3> Migrate the stored entries from the stored protocol version to the current version. """
-        for yp in self.years_p.values():
-            yp.migrate()
+    @property
+    def entries(self) -> Iterable[Record]:
+        """ The entries in the protocol. """
+        for day in self.days:
+            for entry in day.entries:
+                yield entry
 
-    def get_entries(self) -> List[Record]:
-        """ Access the entries in the protocol. """
+    @property
+    def days(self) -> Iterable[ProtocolDay]:
+        """ A list of days in the protocol. """
+        for year in Protocol._iterate_dir(self.directory, YEAR_DIR_PATTERN, "year"):
+            for month in Protocol._iterate_dir(year, MONTH_DIR_PATTERN, "month"):
+                for child in month.iterdir():
+                    if not child.is_file():
+                        raise IOError(
+                            "Dirty protocol directory; expected day files, "
+                            f"found folder \"{child.resolve()}\""
+                        )
+                    match = re.fullmatch(DAY_FILE_PATTERN, child.name)
+                    if not match:
+                        raise IOError(
+                            "Dirty protocol directory; expected day files, "
+                            f"found irregularly named file \"{child.resolve()}\""
+                            f"Expected pattern: {DAY_FILE_PATTERN}"
+                        )
+                    yield ProtocolDay(
+                        date=dt.date(year=int(year.name), month=int(month.name), day=int(match.group(1))),
+                        path=str(child.resolve()),
+                    )
 
-        entries: List[Record] = []
-        for yp in self.years_p.values():
-            entries.extend(yp.get_entries())
-
-        return entries
+    @staticmethod
+    def _iterate_dir(
+        parent: pathlib.Path,
+        child_pattern: str,
+        name_for_error: str
+    ) -> Iterable[pathlib.Path]:
+        """
+        Iterate over the given directories children.
+        Ensures that only sub-directories of the given pattern exist.
+        """
+        for child in parent.iterdir():
+            if not child.is_dir():
+                raise IOError(
+                    f"Dirty protocol directory; expected {name_for_error} folders, "
+                    f"found regular file: \"{child.resolve()}\""
+                )
+            if not re.fullmatch(child_pattern, child.name):
+                raise IOError(
+                    f"Dirty protocol directory; expected {name_for_error} folders, "
+                    f"found irregularly named folder: \"{child.resolve()}\"\n"
+                    f"Expected pattern: {child_pattern}"
+                )
+            yield child
 
 
 def sort_and_merge(entries: List[Record]) -> List[Record]:

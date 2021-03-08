@@ -5,6 +5,7 @@
 import datetime as dt
 import hashlib
 import os
+import pathlib
 import re
 from typing import Dict, List, Optional, Tuple
 
@@ -25,8 +26,6 @@ from work_components.container import (
     Protocol,
     ProtocolDay,
     ProtocolMeta,
-    ProtocolMonth,
-    ProtocolYear,
     Record,
 )
 
@@ -53,11 +52,6 @@ class WorkDao(object):
         self.ifile_protocol_version, self.ifile_edit_date, self.ifile_protocol_hash = self._parse_info_file()
 
     ### Interface ###
-
-    def migrate(self) -> None:
-        """ <MIGRATE-v2-to-v3> Migrate the stored entries from the stored protocol version to the current version. """
-        protocol: Protocol = self._load_protocol()
-        protocol.migrate()
 
     def start_run(self, start_time: dt.datetime) -> None:
         """ Start a run at the given time. Raises on invalid operation. """
@@ -106,7 +100,6 @@ class WorkDao(object):
             category=category,
             message=message,
         ))
-        protocol_day.flush()
 
         # Update the edit time and hash
         self.update_info_file()
@@ -161,49 +154,48 @@ class WorkDao(object):
 
         # There may not be any entry on any day overlapping any part of the given slot
         for protocol_day in protocol_days:
-            for record in protocol_day.get_entries():
+            for record in protocol_day.entries:
                 # "Touching" of entries (so start_time == existing_end or end_time == existing_start) is allowed
                 if start_time < record.end and end_time > record.start:
                     return True
 
         return False
 
-    def get_entries_date(self, date: dt.date) -> List[Record]:
-        """ Convenience function to load all entries in a given day (see `get_entries()`). """
-        return self.get_entries(year=date.year, month=date.month, day=date.day)
-
     def get_entries(
         self,
-        year: Optional[int] = None,
-        month: Optional[int] = None,
-        day: Optional[int] = None,
+        date: Optional[dt.date] = None,
+        range: Optional[Tuple[dt.date, dt.date]] = None,
     ) -> List[Record]:
         """
-		Load all currently stored entries (excluding a possible active run).
+		Load stored entries (excluding a possible active run).
 		Entries are sorted and overlap-free.
+
+        You may optionally define either one of the optional parameters (but not both):
+
+        : date :  Load a date.
+
+        : range : Load a range.
 		"""
 
-        util.verify_date_arguments(year=year, month=month, day=day)
+        if date is not None and range is not None:
+            raise ValueError("May either specifiy a date or a range, not both.")
 
         if self.protocol_empty():
             return []
 
         entries_container: Optional[ProtocolMeta] = None
 
-        # Load all
-        if year is None:
+        # Nothing specified: Load all
+        if date is None and range is None:
             entries_container = self._load_protocol()
-        # Only year given -> Load all months in the given year
-        elif month is None:
-            entries_container = self._load_protocol_year(year=year)
-        # Only year and month given -> Load all days in the given month
-        elif day is None:
-            entries_container = self._load_protocol_month(year=year, month=month)
-        # y, m, d given -> Load given day
+        # Date specified
+        elif date is not None:
+            entries_container = self._load_protocol_date(date=date)
+        # Range specified
         else:
-            entries_container = self._load_protocol_day(year=year, month=month, day=day)
+            raise NotImplementedError()
 
-        return entries_container.get_entries()
+        return list(entries_container.entries)
 
     def get_container(self, date: dt.date) -> ProtocolMeta:
         """ Load a ProtocolMeta interface to the entries. """
@@ -226,7 +218,7 @@ class WorkDao(object):
         years: List[int] = self._list_protocol_years()
         protocol_folders_exist = bool(years)
         protocol: Protocol = self._load_protocol()
-        protocols_exist = bool(protocol.get_entries())
+        protocols_exist = bool(protocol.entries)
 
         if protocol_folders_exist and not protocols_exist:
             raise IOError(
@@ -305,7 +297,7 @@ class WorkDao(object):
         protocol: Protocol = self._load_protocol()
         # Hash all entries
         record: Record
-        for record in protocol.get_entries():
+        for record in protocol.entries:
             content.append(repr(record))
 
         hashbytes: bytes = ";".join(content).encode("utf-8")
@@ -315,72 +307,14 @@ class WorkDao(object):
     ### Protocol access (high level) ###
 
     def _load_protocol(self) -> Protocol:
-        """ Load all ProtocolEntry objects (lazily). """
-
-        years: List[int] = self._list_protocol_years()
-        years_p: Dict[int, ProtocolYear] = self._load_protocol_from_years(years)
-        return Protocol(years_p=years_p, path=self.protocol_directory)
-
-    def _load_protocol_from_years(self, years: List[int]) -> Dict[int, ProtocolYear]:
-        """ Load ProtocolEntry objects for all given years (lazily). """
-
-        result = {}
-        for year in years:
-            result[year] = self._load_protocol_year(year=year)
-        return result
-
-    def _load_protocol_year(self, year: int) -> ProtocolYear:
-        """ Load protocol for the given year (lazily). """
-
-        months: List[int] = self._list_protocol_months(year)
-        months_p: Dict[int, ProtocolMonth] = self._load_protocol_from_months(
-            year, months
-        )
-        return ProtocolYear(
-            year=year, months_p=months_p, path=self._get_path_for(year=year)
-        )
-
-    def _load_protocol_from_months(
-        self, year: int, months: List[int]
-    ) -> Dict[int, ProtocolMonth]:
-        """ Load ProtocolEntry objects for all given months (lazily). """
-
-        result = {}
-        for month in months:
-            result[month] = self._load_protocol_month(year=year, month=month)
-        return result
-
-    def _load_protocol_month(self, year: int, month: int) -> ProtocolMonth:
-        """ Load protocol for the given month (lazily). """
-
-        days: List[int] = self._list_protocol_days(year, month)
-        days_p: Dict[int, ProtocolDay] = self._load_protocol_from_days(
-            year, month, days
-        )
-        return ProtocolMonth(
-            year=year,
-            month=month,
-            days_p=days_p,
-            path=self._get_path_for(year=year, month=month),
-        )
-
-    def _load_protocol_from_days(
-        self, year: int, month: int, days: List[int]
-    ) -> Dict[int, ProtocolDay]:
-        """ Load protocol for the given days (lazily). """
-
-        result = {}
-        for day in days:
-            result[day] = self._load_protocol_day(year=year, month=month, day=day)
-        return result
+        """ Load Protocol (lazily). """
+        return Protocol(directory=pathlib.Path(self.protocol_directory))
 
     def _load_protocol_day(self, year: int, month: int, day: int) -> ProtocolDay:
         """ Load protocol for the given day (lazily). """
         return ProtocolDay(
-            year=year,
-            month=month,
-            day=day,
-            path=self._get_path_for(year=year, month=month, day=day),
+            date=dt.date(year=year, month=month, day=day),
+            path=os.path.join(self.protocol_directory, ProtocolMeta.relative_path(year=year, month=month, day=day)),
         )
 
     def _load_protocol_date(self, date: dt.date) -> ProtocolDay:
@@ -403,32 +337,6 @@ class WorkDao(object):
         # Nested creation (creates all parent directories, too)
         os.makedirs(self.protocol_directory, exist_ok=True)
 
-    def _get_protocol_file_path(self, date: dt.date) -> str:
-        """
-		Return the protocol file path in the form of ".work/2019/12/20.wprot".
-		Ensures the directory exists.
-		"""
-        path = self._get_path_for(year=date.year, month=date.month)
-        os.makedirs(path, exist_ok=True)
-        return path
-
-    def _get_path_for(
-        self, year: int = None, month: int = None, day: int = None
-    ) -> str:
-        """ Return the file name of the protocol file containing the given day. """
-
-        util.verify_date_arguments(year, month, day)
-
-        year_dir: str = str(year) if year is not None else ""
-        month_dir: str = f"{month:0>2}" if month is not None else ""
-        day_file: str = self._get_protocol_file_name(day) if day is not None else ""
-
-        return os.path.join(self.protocol_directory, year_dir, month_dir, day_file)
-
-    def _get_protocol_file_name(self, day: int) -> str:
-        """ Return the file name of the protocol file containing the given day. """
-        return "{:0>2}.{}".format(day, PROTOCOL_FILE_EXTENSION)
-
     ### Protocol access ###
 
     def _list_protocol_years(self) -> List[int]:
@@ -442,32 +350,3 @@ class WorkDao(object):
             for dir_entry in protocol_directory_contents
             if dir_entry.is_dir() and re.fullmatch(YEAR_DIR_PATTERN, dir_entry.name)
         ]
-
-    def _list_protocol_months(self, year: int) -> List[int]:
-        """ Return a list of all months in the given year's directory. """
-
-        util.verify_date_arguments(year)
-
-        year_dir = self._get_path_for(year=year)
-        year_directory_contents: List[os.DirEntry] = list(os.scandir(year_dir))
-        return [
-            int(dir_entry.name)
-            for dir_entry in year_directory_contents
-            if dir_entry.is_dir() and re.fullmatch(MONTH_DIR_PATTERN, dir_entry.name)
-        ]
-
-    def _list_protocol_days(self, year: int, month: int) -> List[int]:
-        """ Return a list of all days in the given month's directory. """
-
-        util.verify_date_arguments(year, month)
-
-        month_dir = self._get_path_for(year=year, month=month)
-        month_directory_contents: List[os.DirEntry] = list(os.scandir(month_dir))
-
-        result = []
-        for dir_entry in month_directory_contents:
-            match = re.fullmatch(DAY_FILE_PATTERN, dir_entry.name)
-            if dir_entry.is_file() and match:
-                result.append(int(match.group(1)))
-        return result
-

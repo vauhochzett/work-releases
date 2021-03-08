@@ -8,7 +8,13 @@ import tempfile
 from typing import List, Tuple
 from types import SimpleNamespace
 
-from work import Work, InvalidOperationWarning, RoundingMode, START_NAME, STOP_NAME
+from work import Work, InvalidOperationWarning, RoundingMode
+from work_components.arguments import (
+    START_NAME,
+    STOP_NAME,
+    SWITCH_NAMES,
+    ADD_NAME,
+)
 from work_components.container import Record
 
 LONG_TIME_FORMAT = "%H:%M %d.%m.%Y"
@@ -16,6 +22,8 @@ TIME_FORMATTER = lambda t: t.strftime("%H:%M (%d.%m.%Y)")
 
 START = START_NAME
 STOP = STOP_NAME
+SWITCH = SWITCH_NAMES[0]
+ADD = ADD_NAME
 
 _DIRS:List[tempfile.TemporaryDirectory] = []
 
@@ -64,7 +72,7 @@ def test_get_time_from_and_to():
     ]
 
     for time_f, time_t, expected_f, expected_t in test_cases:
-        mode = random.choice([START, STOP])
+        mode = random.choice([ADD, SWITCH])
         args = SimpleNamespace(time_from=time_f, time_to=time_t, mode=mode)
         actual_f, actual_t = WORK.get_time_from_and_to(args, baseline_date=dt.date.today())
 
