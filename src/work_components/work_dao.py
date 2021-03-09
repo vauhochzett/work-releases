@@ -19,6 +19,7 @@ from work_components.consts import (
 )
 from work_components.container import (
     Protocol,
+    ProtocolRange,
     ProtocolDay,
     ProtocolMeta,
     Record,
@@ -46,6 +47,9 @@ class WorkDao(object):
             PROTOCOL_DIRECTORY_NAME
         )
 
+        # We assume existence of the root directory in many operations.
+        self._ensure_work_dir_exists()
+
     ### Interface ###
 
     def start_run(self, start_time: dt.datetime) -> None:
@@ -53,8 +57,6 @@ class WorkDao(object):
 
         if self.run_file.exists():
             raise IOError(f'File "{self.run_file.resolve()}" exists already! Could not create.')
-
-        self._ensure_work_dir_exists()
 
         with self.run_file.open(mode="w") as time_file:
             time_file.write(start_time.strftime(DATETIME_FORMAT))
@@ -174,12 +176,6 @@ class WorkDao(object):
         : range : Load a range.
 		"""
 
-        if date is not None and range is not None:
-            raise ValueError("May either specifiy a date or a range, not both.")
-
-        if self.protocol_empty():
-            return []
-
         entries_container: Optional[ProtocolMeta] = None
 
         # Nothing specified: Load all
@@ -189,8 +185,11 @@ class WorkDao(object):
         elif date is not None:
             entries_container = self._load_protocol_date(date=date)
         # Range specified
+        elif range is not None:
+            entries_container = self._load_protocol_range(*range)
+        # Both specified: Invalid arguments
         else:
-            raise NotImplementedError()
+            raise ValueError("May either specifiy a date or a range, not both.")
 
         return list(entries_container.entries)
 
@@ -212,8 +211,6 @@ class WorkDao(object):
 		- Check if a protocol exists and the corresponding info file matches it.
 		Raises if invalid directory structure or files are found.
 		"""
-
-        self._ensure_work_dir_exists()
 
         protocol: Protocol = self._load_protocol()
         protocols_exist: bool = not protocol.empty
@@ -313,7 +310,15 @@ class WorkDao(object):
         """ Load protocol for the given date (lazily). """
         return ProtocolDay(
             date=date,
-            protocol_directory=self.records_directory,
+            root_directory=self.records_directory,
+        )
+
+    def _load_protocol_range(self, r_start: dt.date, r_end: dt.date) -> ProtocolMeta:
+        """ Load protocol for the given range (lazily). """
+        return ProtocolRange(
+            first=r_start,
+            last=r_end,
+            root_directory=self.records_directory,
         )
 
     ### File system I/O (low level) ###

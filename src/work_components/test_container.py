@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-""" Unit tests for util.py """
+""" Unit tests for container.py """
 
 import datetime as dt
 import os.path
@@ -142,7 +142,7 @@ def test_relative_path():
 		assert expected_result == actual_result
 
 	# We always need all higher-order values; for month, we need year; for day, we need month and year.
-	# Accordingly, these cases should all raise a TypeError.
+	# Accordingly, these cases should all raise a ValueError.
 	throwing_test_cases:List[Tuple[Optional[int], Optional[int], Optional[int]]] = [
 		(None, 1, None),
 		(None, None, 1),
@@ -151,7 +151,7 @@ def test_relative_path():
 	]
 
 	for y, m, d in throwing_test_cases:
-		with pytest.raises(TypeError):
+		with pytest.raises(ValueError):
 			ProtocolMeta.relative_path(year=y, month=m, day=d)
 
 

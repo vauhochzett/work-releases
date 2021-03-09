@@ -139,12 +139,12 @@ class Record(object):
         ["start", "end", "category", "message"].
         """
 
+        # <MIGRATE-v2-to-v3> functionality. To be removed in v1!
+        if len(row) == 2:
+            raise IOError(f"Detected old protocol version. Please migrate using v0.93 and then try again.")
+
         if len(row) != 4:
-            # <MIGRATE-v2-to-v3> functionality. To be removed in v0.95!
-            raise IOError(
-                f"Detected old protocol version in row: {row}.\n"
-                "Please migrate using v0.93 and then try again."
-            )
+            raise IOError(f"Detected corrupted protocol row; please fix manually (expected 4 elements, got {len(row)}).")
 
         start: str
         end: str
@@ -214,10 +214,10 @@ class ProtocolMeta(object):
 class ProtocolDay(ProtocolMeta):
     """ Container for a protocol day. Ensures validity on creation. """
 
-    def __init__(self, date: dt.date, protocol_directory: pathlib.Path):
+    def __init__(self, date: dt.date, root_directory: pathlib.Path):
         """ Ctor. """
         self._date = date
-        self._path = protocol_directory.joinpath(self.relative_path(
+        self._path = root_directory.joinpath(self.relative_path(
             year=date.year, month=date.month, day=date.day
         ))
 
@@ -243,7 +243,10 @@ class ProtocolDay(ProtocolMeta):
         with open(self.path, "r", newline="") as protocol_file:
             reader = csv.reader(protocol_file)
             for row in reader:
-                record = Record.from_protocol_row(row)
+                try:
+                    record = Record.from_protocol_row(row)
+                except IOError as err:
+                    raise IOError(f"{err}\n  In: {self.path}")
                 entries.append(record)
 
         if 0 == len(entries):
@@ -297,6 +300,31 @@ class ProtocolDay(ProtocolMeta):
             for record in records:
                 row: List[str] = record.to_protocol_row()
                 protocol_writer.writerow(row)
+
+
+class ProtocolRange(ProtocolMeta):
+    """
+    Container for an arbitrary time range in the protocol.
+
+    Advantage over individually storing ProtocolDays: Lazy-loading.
+    """
+
+    def __init__(self, first: dt.date, last: dt.date, root_directory: pathlib.Path):
+        self.range: List[dt.date] = util.get_period(first, last)
+        self.root_directory: pathlib.Path = root_directory
+
+    @property
+    def entries(self) -> Iterable[Record]:
+        """ The entries in the range. """
+        for day in self.days:
+            for entry in day.entries:
+                yield entry
+
+    @property
+    def days(self) -> Iterable[ProtocolDay]:
+        """ The `ProtocolDay`s in the range. """
+        for date in self.range:
+            yield ProtocolDay(date=date, root_directory=self.root_directory)
 
 
 class Protocol(ProtocolMeta):
@@ -354,7 +382,7 @@ class Protocol(ProtocolMeta):
                             month=int(month.name),
                             day=int(match.group(1))
                         ),
-                        protocol_directory=self.directory,
+                        root_directory=self.directory,
                     )
 
     @staticmethod

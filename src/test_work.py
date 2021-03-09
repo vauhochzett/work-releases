@@ -8,7 +8,7 @@ import tempfile
 from types import SimpleNamespace
 from typing import List, Tuple
 
-from work import InvalidOperationWarning, RoundingMode, Work
+from work import InvalidOperationWarning, Work
 from work_components.arguments import (
     ADD_NAME,
     START_NAME,
@@ -16,8 +16,11 @@ from work_components.arguments import (
     SWITCH_NAMES,
 )
 from work_components.container import Record
+from work_components.test_helpers import (
+    get_datetime_HHMM,
+    datetimes_are_equal,
+)
 
-LONG_TIME_FORMAT = "%H:%M %d.%m.%Y"
 TIME_FORMATTER = lambda t: t.strftime("%H:%M (%d.%m.%Y)")
 
 START = START_NAME
@@ -80,35 +83,6 @@ def test_get_time_from_and_to():
         assert datetimes_are_equal(expected_t, actual_t)
 
 
-def test_resolve_time_argument():
-    """ Tests for the time argument parser.
-    Special case: "now". """
-
-    today = dt.date.today()
-    expected_result = WORK._dt_now_stripped()
-    actual_result_down = WORK.resolve_time_argument(
-        argument="now", baseline_date=today, rounding_mode=RoundingMode.DOWN)
-    actual_result_up = WORK.resolve_time_argument(
-        argument="now", baseline_date=today, rounding_mode=RoundingMode.UP)
-    actual_result_none = WORK.resolve_time_argument(
-        argument="now", baseline_date=today, rounding_mode=RoundingMode.NONE)
-
-    delta = lambda e, a: math.floor((e - a) / dt.timedelta(minutes=1))
-    assert delta(expected_result, actual_result_down) in range(0, 15) # delta may be [0,  14]
-    assert delta(expected_result, actual_result_up) in range(-14, 1)  # delta may be [-14, 0]
-    assert delta(expected_result, actual_result_none) == 0
-
-    # Regression test: Ensure the rounding mode does *not* influence exact time parsing
-    expected_result = get_datetime_HHMM("23:59")
-    for rounding_mode in [RoundingMode.UP, RoundingMode.DOWN, RoundingMode.NONE]:
-        actual_result = WORK.resolve_time_argument(
-            argument="23:59",
-            baseline_date=dt.date.today(),
-            rounding_mode=rounding_mode
-        )
-        assert datetimes_are_equal(expected_result, actual_result)
-
-
 def test_get_date():
     """ Tests for the get_date argument unpacker.
     Parser is tested in `test_resolve_date_argument`. """
@@ -120,154 +94,6 @@ def test_get_date():
     ]
     for date_arg, expected_result in test_cases:
         actual_result = WORK.get_date(SimpleNamespace(date=date_arg))
-        assert expected_result == actual_result
-
-
-def test_resolve_date_argument():
-    """ Tests for the date argument parser.
-    Special cases: "today", "yesterday". """
-
-    # date, expected_result
-    test_cases:List[Tuple[str, dt.date]] = [
-        ("today",     dt.date.today()),
-        ("yesterday", (dt.date.today() - dt.timedelta(days=1))),
-        ("1.2.29",    dt.date(year=2029, month=2, day=1)),
-    ]
-
-    for date_str, expected_result in test_cases:
-        actual_result = WORK.resolve_date_argument(argument=date_str)
-        assert expected_result == actual_result
-
-
-def test_round_time_basic():
-    """ Tests for Work().round_time(baseline_time, mode) """
-
-    time_norounding_1 = get_datetime_HHMM("9:15")
-    time_norounding_2 = get_datetime_HHMM("15:00")
-    time_norounding_3 = get_datetime_HHMM("23:30")
-
-    # mode, baseline_time, expected_result
-    test_cases = [
-        # No rounding necessary
-        (RoundingMode.DOWN, time_norounding_1, time_norounding_1),
-        (RoundingMode.UP,  time_norounding_1, time_norounding_1),
-        (RoundingMode.DOWN, time_norounding_2, time_norounding_2),
-        (RoundingMode.UP,  time_norounding_3, time_norounding_3),
-
-        # Rounding down (normal)
-        (RoundingMode.DOWN, get_datetime_HHMM("09:14"), get_datetime_HHMM("09:00")),
-        (RoundingMode.DOWN, get_datetime_HHMM("20:40"), get_datetime_HHMM("20:30")),
-        (RoundingMode.DOWN, get_datetime_HHMM("12:25"), get_datetime_HHMM("12:15")),
-
-        # Rounding down (edge: hour boundary)
-        (RoundingMode.DOWN, get_datetime_HHMM("08:01"), get_datetime_HHMM("08:00")),
-        (RoundingMode.DOWN, get_datetime_HHMM("21:59"), get_datetime_HHMM("21:45")),
-
-        # Rounding up (normal)
-        (RoundingMode.UP, get_datetime_HHMM("13:20"), get_datetime_HHMM("13:30")),
-        (RoundingMode.UP, get_datetime_HHMM("19:33"), get_datetime_HHMM("19:45")),
-        (RoundingMode.UP, get_datetime_HHMM("23:12"), get_datetime_HHMM("23:15")),
-
-        # Rounding up (edge: hour boundary)
-        (RoundingMode.UP, get_datetime_HHMM("05:01"), get_datetime_HHMM("05:15")),
-        (RoundingMode.UP, get_datetime_HHMM("02:59"), get_datetime_HHMM("03:00")),
-        (RoundingMode.UP, get_datetime_HHMM("18:57"), get_datetime_HHMM("19:00")),
-
-        # Sanity check days and years being handled (normal case, edge case)
-        (RoundingMode.DOWN,
-            dt.datetime.strptime("00:01 12.02.1999", LONG_TIME_FORMAT),
-            dt.datetime.strptime("00:00 12.02.1999", LONG_TIME_FORMAT)),
-        (RoundingMode.DOWN,
-            dt.datetime.strptime("23:59 01.01.2000", LONG_TIME_FORMAT),
-            dt.datetime.strptime("23:45 01.01.2000", LONG_TIME_FORMAT)),
-        (RoundingMode.UP,
-            dt.datetime.strptime("00:14 01.01.2001", LONG_TIME_FORMAT),
-            dt.datetime.strptime("00:15 01.01.2001", LONG_TIME_FORMAT)),
-        (RoundingMode.UP,
-            dt.datetime.strptime("23:55 31.12.2018", LONG_TIME_FORMAT),
-            dt.datetime.strptime("00:00 01.01.2019", LONG_TIME_FORMAT)),
-        (RoundingMode.UP,
-            dt.datetime.strptime("23:52 01.01.2000", LONG_TIME_FORMAT),
-            dt.datetime.strptime("00:00 02.01.2000", LONG_TIME_FORMAT))
-    ]
-
-    for mode, baseline_time, expected_result in test_cases:
-        actual_result = WORK.round_time(baseline_time, mode)
-        assert datetimes_are_equal(expected_result, actual_result)
-
-
-def test_round_time_buckets():
-    """ Tests for Work().round_time(baseline_time, mode) varying the buckets """
-
-    # A few test cases with different buckets
-    test_cases = [
-        (RoundingMode.DOWN, get_datetime_HHMM("02:59"),  5, get_datetime_HHMM("02:55")),
-        (RoundingMode.DOWN, get_datetime_HHMM("02:59"), 15, get_datetime_HHMM("02:45")),
-        (RoundingMode.DOWN, get_datetime_HHMM("02:59"), 30, get_datetime_HHMM("02:30")),
-        (RoundingMode.DOWN, get_datetime_HHMM("02:59"), 60, get_datetime_HHMM("02:00")),
-        (RoundingMode.UP, get_datetime_HHMM("20:03"), 1, get_datetime_HHMM("20:03")),
-        (RoundingMode.UP, get_datetime_HHMM("20:03"), 20, get_datetime_HHMM("20:20")),
-        (RoundingMode.UP, get_datetime_HHMM("20:03"), 40, get_datetime_HHMM("20:40")),
-    ]
-
-    for mode, baseline_time, buckets, expected_result in test_cases:
-        actual_result = WORK.round_time(baseline_time, mode, buckets=buckets)
-        assert datetimes_are_equal(expected_result, actual_result)
-
-
-def test_parse_time_str():
-    """ Tests for Work().parse_time_str(time_str) """
-
-    # given_str, expected_result
-    test_cases:List[Tuple[str, dt.time]] = [
-        # Just the hour
-        ( "0", get_time_HHMM("00:00")),
-        ( "1", get_time_HHMM("01:00")),
-        ("12", get_time_HHMM("12:00")),
-        ("19", get_time_HHMM("19:00")),
-        ("23", get_time_HHMM("23:00")),
-
-        # HH:MM
-        ("00:00", get_time_HHMM("00:00")),
-        ("05:2" , get_time_HHMM("05:02")),
-        ( "7:29", get_time_HHMM("07:29")),
-        ("22:01", get_time_HHMM("22:01")),
-        ("23:59", get_time_HHMM("23:59")),
-    ]
-
-    for given_str, expected_result in test_cases:
-        actual_result:dt.time = WORK.parse_time_str(given_str)
-        assert times_are_equal(expected_result, actual_result)
-
-
-def test_parse_date_str():
-    """ Tests for Work().parse_date_str(date_str) """
-
-    # given_str, expected_result
-    test_cases = [
-        # No year or month given
-        ("01.", get_date_DD("01.")),
-        ("2.",  get_date_DD("02.")),
-        ("19.", get_date_DD("19.")),
-        ("25.", get_date_DD("25.")),
-
-        # No year given
-        ("01.01.", get_date_DDMM("01.01.")),
-        ("12.2.",  get_date_DDMM("12.02.")),
-        ("29.03.", get_date_DDMM("29.03.")),
-        ( "9.9.",  get_date_DDMM("09.09.")),
-        ("24.12.", get_date_DDMM("24.12.")),
-
-        # Explicit year given (%y)
-        ("01.01.19", get_date_DDMMYYYY("01.01.2019")),
-        (  "2.2.20", get_date_DDMMYYYY("02.02.2020")),
-        ( "25.3.21", get_date_DDMMYYYY("25.03.2021")),
-        (  "4.4.01", get_date_DDMMYYYY("04.04.2001")),
-        ( "9.09.19", get_date_DDMMYYYY("09.09.2019")),
-    ]
-
-    for given_str, expected_result in test_cases:
-        actual_result:dt.date = WORK.parse_date_str(given_str)
         assert expected_result == actual_result
 
 
@@ -541,67 +367,3 @@ def test_containing_month():
     for input_day, expected_result in test_cases:
         actual_result = WORK._containing_month(day=input_day)
         assert expected_result == actual_result
-
-
-def test_get_period():
-    """ Tests for Work()._get_period() """
-
-    test_cases:List[Tuple[dt.date, dt.date, List[dt.date]]] = [
-        (dt.date(2018, 5, 28), dt.date(2018, 6, 3),
-            [dt.date(2018, m, d) for d, m in zip([28, 29, 30, 31, 1, 2, 3], [5] * 4 + [6] * 3)]),
-        (dt.date(2001, 12, 30), dt.date(2002, 2, 1),
-            [dt.date(2001, 12, 30), dt.date(2001, 12, 31)]
-            + [dt.date(2002, 1, d) for d in range(1, 32)]
-            + [dt.date(2002, 2, 1)]),
-        # Corner case: Single day
-        (dt.date(2100, 1, 31), dt.date(2100, 1, 31), [dt.date(2100, 1, 31)]),
-        # Corner case: Negative period (should be equivalent)
-        (dt.date(2099, 4, 30), dt.date(2099, 4, 26),
-            [dt.date(2099, 4, d) for d in range(26, 31)]),
-    ]
-
-    for input_start, input_end, expected_result in test_cases:
-        actual_result = WORK._get_period(period_start=input_start, period_end=input_end)
-        assert expected_result == actual_result
-
-
-### Helpers ###
-
-
-def get_time_HHMM(time_string) -> dt.time:
-    return dt.datetime.strptime(time_string, "%H:%M").time()
-
-
-def get_datetime_HHMM(time_string) -> dt.datetime:
-    return dt.datetime.combine(dt.date.today(), get_time_HHMM(time_string))
-
-
-def get_datetime_HHMM_DDMMYYYY(time_str, date_str, year_str=None) -> dt.datetime:
-    if year_str is None:
-        year_str = str(dt.date.today().year)
-    return dt.datetime.strptime("{} {}{}".format(time_str, date_str, year_str), "%H:%M %d.%m.%Y")
-
-
-def get_date_DD(date_string:str) -> dt.date:
-    return get_date_DDMM("{}{}.".format(date_string, dt.date.today().month))
-
-
-def get_date_DDMM(date_string:str) -> dt.date:
-    return get_date_DDMMYYYY("{}{}".format(date_string, dt.date.today().year))
-
-
-def get_date_DDMMYYYY(date_string:str) -> dt.date:
-    return dt.datetime.strptime(date_string, "%d.%m.%Y").date()
-
-
-def times_are_equal(baseline_tm:dt.time, result_tm:dt.time):
-    mkdt = lambda t: dt.datetime.combine(dt.date.today(), t)
-    return datetimes_are_equal(mkdt(baseline_tm), mkdt(result_tm))
-
-
-def datetimes_are_equal(baseline_dt:dt.datetime, result_dt:dt.datetime):
-    return 30 > abs((baseline_dt - result_dt).total_seconds())
-
-
-def bare_args():
-    return SimpleNamespace(debug=True, dry_run=False)

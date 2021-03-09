@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-
 """ Unit tests for work_dao """
 
 import datetime as dt
@@ -131,9 +130,21 @@ def test_get_entries_has_entry(tmp_work_dao: WorkDao):
 	assert [] == tmp_work_dao.get_entries()
 	assert [] == tmp_work_dao.get_entries(date=dt.date(year=2020, month=12, day=24))
 
+	# Entries to find
+	entries_to_find_2020: List[Record] = [
+		# Two entries on the same date
+		Record(dt.datetime(2020, 12, 12, 12,  0), dt.datetime(2020, 12, 12, 12, 12), "", ""),
+		Record(dt.datetime(2020, 12, 12, 12, 30), dt.datetime(2020, 12, 12, 12, 59), "", ""),
+		# One on another date of the same month
+		Record(dt.datetime(2020, 12, 24, 18, 25), dt.datetime(2020, 12, 24, 22, 34), "", ""),
+		# One on another date of the same year, but a different month
+		Record(dt.datetime(2020,  2, 28,  1, 10), dt.datetime(2020,  2, 28, 21, 12), "", ""),
+	]
+	# One in another year
 	entry_to_find_2010: Record = Record(
 		dt.datetime(2010,  1,  1, 10,  0), dt.datetime(2010,  1,  1, 12,  0), "", ""
 	)
+	# One totally different entry, with category and message set
 	entry_to_find_2025: Record = Record(
 		start=dt.datetime(2025,  4, 19, 22, 10),
 		end=dt.datetime(2025,  4, 19, 23, 32),
@@ -141,20 +152,17 @@ def test_get_entries_has_entry(tmp_work_dao: WorkDao):
 		message="This is free-text, right?",
 	)
 	# Add some entries that we can expect to find later
-	for s, e, c, m in [
-		# Two entries on the same date
-		(dt.datetime(2020, 12, 12, 12,  0), dt.datetime(2020, 12, 12, 12, 12), "", ""),
-		(dt.datetime(2020, 12, 12, 12, 30), dt.datetime(2020, 12, 12, 12, 59), "", ""),
-		# One on another date of the same month
-		(dt.datetime(2020, 12, 24, 18, 25), dt.datetime(2020, 12, 24, 22, 34), "", ""),
-		# One on another date of the same year, but a different month
-		(dt.datetime(2020,  2, 28,  1, 10), dt.datetime(2020,  2, 28, 21, 12), "", ""),
-		# One in another year
-		(dt.datetime(2010,  1,  1, 10,  0), dt.datetime(2010,  1,  1, 12,  0), "", ""),
-		# One totally different entry, with category and message set
-		(entry_to_find_2025.start, entry_to_find_2025.end, entry_to_find_2025.category, entry_to_find_2025.message),
+	for record in [
+		*entries_to_find_2020,
+		entry_to_find_2010,
+		entry_to_find_2025,
 	]:
-		tmp_work_dao.add_protocol_entry(start_time=s, end_time=e, category=c, message=m)
+		tmp_work_dao.add_protocol_entry(
+			start_time=record.start,
+			end_time=record.end,
+			category=record.category,
+			message=record.message,
+		)
 
 	# Now these should match something
 	for x, y in [
@@ -189,10 +197,11 @@ def test_get_entries_has_entry(tmp_work_dao: WorkDao):
 	assert [entry_to_find_2025] == tmp_work_dao.get_entries(date=entry_to_find_2025.start.date())
 
 	# Specify year, month, day to find exact date
-	assert 2 == len(tmp_work_dao.get_entries(dt.date(year=2020, month=12, day=12)))
+	assert 2 == len(tmp_work_dao.get_entries(date=dt.date(year=2020, month=12, day=12)))
 
-	# TODO: RANGE ARGUMENT Specify year and month to find complete month
-	# assert 3 == len(tmp_work_dao.get_entries(year=2020, month=12))
+	# Specify month range
+	assert 3 == len(tmp_work_dao.get_entries(range=(dt.date(2020, 12, 1), dt.date(2020, 12, 31))))
 
-	# TODO: RANGE ARGUMENT Specify only year for all entries that year
-	# assert 4 == len(tmp_work_dao.get_entries(year=2020))
+	# Specify year range for all entries that year
+	years_entries: List[Record] = tmp_work_dao.get_entries(range=(dt.date(2020, 1, 1), dt.date(2020, 12, 31)))
+	assert years_entries == sorted(entries_to_find_2020, key=lambda r: r.start)

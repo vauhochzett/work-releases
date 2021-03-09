@@ -2,13 +2,13 @@
 
 """ The work time log app tracks working hours in an interaction model similar to git. """
 
+import csv
 import datetime as dt
-import re
+import os
 import sys
-from enum import Enum
 from typing import Dict, List, Optional, Set, Tuple
 
-from work_components import util
+from work_components import consts, dt_parse, util
 from work_components.arguments import (
 	ADD_NAME,
 	MAINTENANCE_NAMES,
@@ -26,18 +26,12 @@ from work_components.work_dao import WorkDao
 assert sys.version_info >= (3, 8)
 
 
-VERSION:str = "0.94"
+VERSION:str = "0.95"
 
 # Formats
 TIME_FORMAT = "%H:%M"
 DATE_FORMAT = "%d.%m.%Y"
 DATE_FORMAT_FULL = "%A, " + DATE_FORMAT
-
-
-class RoundingMode(Enum):
-	NONE = 0
-	DOWN = 1
-	UP = 2
 
 
 class Work(object):
@@ -130,7 +124,7 @@ class Work(object):
 			self.dao.cancel_run()
 		else:
 			# If the string is not parseable, this will raise an exception
-			parsed_time:dt.time = self.parse_time_str(user_says)
+			parsed_time:dt.time = dt_parse.parse_time_str(user_says)
 			end_time:dt.datetime = dt.datetime.combine(active_start, parsed_time)
 			category: str = input("Category? (leave empty for none): ")
 			message: str = input("Message?  (leave empty for none): ")
@@ -178,13 +172,25 @@ class Work(object):
 			raise ValueError("Expecting start or stop mode!")
 
 		time_arg = args.time
+
 		# start and stop do not allow a date other than today
 		baseline_date:dt.date = dt.date.today()
-		rounding_mode:RoundingMode = RoundingMode.DOWN
+		rounding_mode:dt_parse.RoundingMode = dt_parse.RoundingMode.DOWN
 		if args.mode == STOP_NAME:
-			rounding_mode = RoundingMode.UP
+			rounding_mode = dt_parse.RoundingMode.UP
 
-		single_time:dt.datetime = self.resolve_time_argument(
+		# Only start should understand "again"
+		if args.mode == START_NAME and time_arg == "again":
+			entries_today: List[Record] = self.dao.get_entries(date=dt.date.today())
+			if not entries_today:
+				raise ValueError(
+					'The keyword "again" only works if at least one entry was recorded today.'
+				)
+			last_entry_ends: dt.datetime = entries_today[-1].end
+			assert last_entry_ends.date() == dt.date.today()
+			return last_entry_ends
+
+		single_time:dt.datetime = dt_parse.resolve_time_argument(
 			argument=time_arg, baseline_date=baseline_date, rounding_mode=rounding_mode)
 
 		return single_time
@@ -198,15 +204,15 @@ class Work(object):
 
 		# Add and pause work in reverse: when adding / pausing with "now now" at 12:50, we
 		# expect it to resolve to "12:45 13:00", not to "12:50 12:50" or "13:00 12:45".
-		from_rounding_mode = RoundingMode.DOWN
-		to_rounding_mode = RoundingMode.UP
+		from_rounding_mode = dt_parse.RoundingMode.DOWN
+		to_rounding_mode = dt_parse.RoundingMode.UP
 
-		time_from:dt.datetime = self.resolve_time_argument(
+		time_from:dt.datetime = dt_parse.resolve_time_argument(
 			argument=args.time_from,
 			baseline_date=baseline_date,
 			rounding_mode=from_rounding_mode
 		)
-		time_to:dt.datetime = self.resolve_time_argument(
+		time_to:dt.datetime = dt_parse.resolve_time_argument(
 			argument=args.time_to,
 			baseline_date=baseline_date,
 			rounding_mode=to_rounding_mode
@@ -227,7 +233,7 @@ class Work(object):
 
 		# Date specified by --on
 		if args.date:
-			result_date = self.resolve_date_argument(args.date)
+			result_date = dt_parse.resolve_date_argument(args.date)
 		# No date given – use today
 		else:
 			result_date = dt.date.today()
@@ -235,145 +241,39 @@ class Work(object):
 		return result_date
 
 
-	### Sub-functionality
-
-
-	def resolve_time_argument(
-		self, argument: str, baseline_date: dt.date, rounding_mode: RoundingMode
-	) -> dt.datetime:
-		""" Parse the input to the time argument. """
-
-		if argument == "now":
-			baseline_time = self._dt_now_stripped().time()
-			baseline_datetime = dt.datetime.combine(baseline_date, baseline_time)
-			return self.round_time(baseline_datetime, rounding_mode)
-
-		parsed_time = self.parse_time_str(argument)
-		return dt.datetime.combine(baseline_date, parsed_time)
-
-
-	def round_time(self, baseline_datetime: dt.datetime, rounding_mode: RoundingMode, buckets:int = 15) -> dt.datetime:
+	def get_selected_days(self, args) -> List[dt.date]:
 		"""
-		Round the given baseline_datetime based on the given rounding_mode.
+		Evaluate the args to find the selected days (used in list and export).
 
-		Keyword arguments:
-		- baseline_time : The baseline (datetime object)
-		- mode          : start (down) or stop (up)
-		- buckets       : time buckets to round to (default=15)
+		Modes:
+		- Nothing given : Today
+		- --date X      : Parse specified date (includes --yesterday)
+		- --day V       : Parse specified day
+		- --period X Y  : A period defined by two dates
+		- --week        : Current week
+		- --month       : Current month
 		"""
 
-		if buckets is not None and (buckets < 1 or buckets > 60):
-			raise ValueError(f"buckets expected to be in range [1, 60]; got: {buckets}")
-
-		modulo_min = baseline_datetime.minute % buckets
-
-		# Time is already rounded / no rounding specified
-		if modulo_min == 0 or rounding_mode == RoundingMode.NONE:
-			return baseline_datetime
-
-		offset = dt.timedelta(minutes=-modulo_min)
-
-		# We have currently rounded down; to round up, add exactly one bucket
-		if rounding_mode == RoundingMode.UP:
-			offset += dt.timedelta(minutes=buckets)
-
-		return baseline_datetime + offset
-
-
-	def parse_time_str(self, argument: str) -> dt.time:
-		"""
-		Return the time corresponding to the given string.
-		Possible inputs:
-		- 1:1 / 12:30 / 15:9 (%H:%M)
-		- 2 / 19 / 23 (%H)
-		"""
-
-		if re.fullmatch(r"\d{1,2}", argument):
-			argument += ":00"
-
-		match = re.fullmatch(r"(\d{1,2}):(\d{1,2})", argument)
-
-		if not match:
-			raise ValueError("Invalid time string \"" + argument + "\" given; see --help")
-
-		hour = int(match.group(1))
-		minute = int(match.group(2))
-
-		return dt.time(hour=hour, minute=minute)
-
-
-	def resolve_date_argument(self, argument: str) -> dt.date:
-		""" Parse the input to the date argument. """
-
-		if "today".startswith(argument):
-			return dt.date.today()
-		elif "yesterday".startswith(argument):
-			return dt.date.today() - dt.timedelta(days=1)
-
-		return self.parse_date_str(argument)
-
-
-	def parse_date_str(self, argument: str) -> dt.date:
-		"""
-		Return the date corresponding to the given string.
-		Possible inputs:
-		- 12. (%d.)
-		- 1.1. / 12.02. (%d.%m.)
-		- 25.2.19 / 9.9.20 (%d.%m.%y)
-
-		When no year is given, the current year is assumed.
-		"""
-
-		# Match groups: 1 = day, 2 = month + year, 3 = month, 4 = year
-		date_pattern = r"(\d{1,2})\.((\d{1,2})\.(\d{2}|\d{4})?)?"
-
-		match = re.fullmatch(date_pattern, argument)
-		if not match:
-			raise ValueError(f'The date string "{argument}" can\'t be parsed; see --help.')
-
-		day = int(match.group(1))
-
-		# The month and year might not be given; in that case we use the current one
-		today = dt.date.today()
-
-		given_month:Optional[str] = match.group(3)
-		month = int(given_month) if given_month is not None else today.month
-		given_year:Optional[str] = match.group(4)
-		year: int = today.year
-		if given_year is not None:
-			if len(given_year) == 2:
-				given_year = f"20{given_year}"
-			year = int(given_year)
-
-		return dt.date(year=year, month=month, day=day)
-
-
-	def resolve_day_argument(self, argument:str) -> dt.date:
-		today:dt.date = dt.date.today()
-		last_seven_days:List[dt.date] = self._get_period(period_start=today-dt.timedelta(days=6), period_end=today)
-		indices:List[int] = [d.weekday() for d in last_seven_days]
-		day_names:List[str] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
-		# Build a list of the last seven weekday names in the order they appeared (ending today).
-		day_names = [day_names[i] for i in indices]
-
-		match:Tuple[int, float] = (0, 0.0)
-		argument = argument.lower()
-		for day_name in day_names:
-			# Full match
-			if argument == day_name:
-				match = (day_names.index(day_name), 1.0)
-				break
-			# Partial match, e. g. "mon" for "monday" -> 50 %
-			elif day_name.startswith(argument):
-				new_match = len(day_name) / len(argument)
-				if new_match > match[1]:
-					match = (day_names.index(day_name), new_match)
-		if match[1] == 0.0:
-			raise ValueError("Given argument does not match anything")
-
-		# Match with weekday with same index
-		day_index = match[0]
-		return last_seven_days[day_index]
+		if args.period:
+			period_start, period_end = [dt_parse.resolve_date_argument(x) for x in args.period]
+			return util.get_period(period_start=period_start, period_end=period_end)
+		elif args.month:
+			return self._containing_month(day=dt.date.today())
+		elif args.week:
+			return self._containing_week(day=dt.date.today())
+		elif args.day:
+			try:
+				day_day = dt_parse.resolve_day_argument(argument=args.day)
+			except ValueError:
+				raise InvalidOperationWarning.cant("list day", "given input \"" + args.day + "\" does not match any day")
+			return [day_day]
+		# Default: --date / nothing – if nothing is set, this will return "today"
+		else:
+			try:
+				date_day:dt.date = self.get_date(args)
+			except ValueError:
+				raise InvalidOperationWarning.cant("list date", "given input \"" + args.date + "\" could not be parsed")
+			return [date_day]
 
 
 	### Modes ###
@@ -569,8 +469,8 @@ class Work(object):
 		stop_time: dt.datetime
 		start_time: dt.datetime
 		if len(args.time_s) == 1:
-			stop_time = start_time = self.resolve_time_argument(
-				args.time_s[0], dt.date.today(), rounding_mode=RoundingMode.DOWN
+			stop_time = start_time = dt_parse.resolve_time_argument(
+				args.time_s[0], dt.date.today(), rounding_mode=dt_parse.RoundingMode.DOWN
 		)
 		else:
 			args.time_from, args.time_to = args.time_s
@@ -791,18 +691,18 @@ class Work(object):
 		# If start_time is None, no run is active. Then we assume we would start a run now.
 		prospective_start:dt.datetime = (
 			start_time or
-			self.resolve_time_argument(
+			dt_parse.resolve_time_argument(
 				argument="now",
 				baseline_date=dt.date.today(),
-				rounding_mode=RoundingMode.DOWN,
+				rounding_mode=dt_parse.RoundingMode.DOWN,
 			)
 		)
 
 		## Optional modes
 
 		if args.h_until:
-			target:dt.datetime = self.resolve_time_argument(
-				argument=args.h_until, baseline_date=today, rounding_mode=RoundingMode.UP)
+			target:dt.datetime = dt_parse.resolve_time_argument(
+				argument=args.h_until, baseline_date=today, rounding_mode=dt_parse.RoundingMode.UP)
 
 			# Verify input correctness
 			if target.date() < today or target < prospective_start:
@@ -1044,30 +944,7 @@ class Work(object):
 
 	def list_entries(self, args) -> None:
 		""" List protocol entries. """
-
-		selected_days:List[dt.date]
-
-		if args.period:
-			period_start, period_end = [self.resolve_date_argument(x) for x in args.period]
-			selected_days = self._get_period(period_start=period_start, period_end=period_end)
-		elif args.month:
-			selected_days = self._containing_month(day=dt.date.today())
-		elif args.week:
-			selected_days = self._containing_week(day=dt.date.today())
-		elif args.day:
-			try:
-				day_day = self.resolve_day_argument(argument=args.day)
-			except ValueError:
-				raise InvalidOperationWarning.cant("list day", "given input \"" + args.day + "\" does not match any day")
-			selected_days = [day_day]
-		# Default: args.date
-		else:
-			try:
-				date_day:dt.date = self.get_date(args)
-			except ValueError:
-				raise InvalidOperationWarning.cant("list date", "given input \"" + args.date + "\" could not be parsed")
-			selected_days = [date_day]
-
+		selected_days: List[dt.date] = self.get_selected_days(args)
 		self._list(
 			days=selected_days,
 			list_empty=args.list_empty,
@@ -1090,12 +967,13 @@ class Work(object):
 		if not days:
 			raise ValueError("At least one element is required")
 
-		active_start:Optional[dt.datetime] = self.dao.get_start_time()
-		active_run:Optional[Record] = None
+		active_start: Optional[dt.datetime] = self.dao.get_start_time()
+		# This variable stores two properties: include_active and the date to include
+		include_active_date: Optional[dt.date] = None
 		if active_start is not None and include_active:
 			if active_start.date() not in days:
 				raise InvalidOperationWarning.cant("list the active run", because="the selected period doesn't cover it")
-			active_run = Record(active_start, self._dt_now_stripped())
+			include_active_date = active_start.date()
 
 		output:List[str] = []
 
@@ -1104,11 +982,12 @@ class Work(object):
 		for day in days:
 			records:List[Record] = self.dao.get_entries(date=day)
 
-			active_run_to_include: Optional[Record] = None
-			if active_run is not None and active_run.start.date() == day:
-				active_run_to_include = active_run
+			active_start_to_include: Optional[dt.datetime] = None
+			# If it is None or not the current day, do not include the active run.
+			if include_active_date == day:
+				active_start_to_include = active_start
 
-			if len(records) == 0 and not list_empty and active_run_to_include is None:
+			if len(records) == 0 and not list_empty and active_start_to_include is None:
 				continue
 
 			output_lines = self._evaluate_day(
@@ -1116,7 +995,7 @@ class Work(object):
 				records=records,
 				print_breaks=print_breaks,
 				only_time=only_time,
-				active_run_to_include=active_run_to_include,
+				active_start_to_include=active_start_to_include,
 			)
 			total_number_of_records += len(records)
 			output.extend(output_lines)
@@ -1155,7 +1034,7 @@ class Work(object):
 		records: List[Record],
 		print_breaks: bool,
 		only_time: bool,
-		active_run_to_include: Optional[Record] = None,
+		active_start_to_include: Optional[dt.datetime] = None,
 	) -> List[str]:
 		"""
 		Produce a list of output strings describing the records stored on the given day.
@@ -1163,8 +1042,11 @@ class Work(object):
 
 		:param print_breaks: If true, intertwine the break times with the listed entries.
 		:param only_time: If true, omit optional record fields from output.
-		:param active_run_to_include: If given, the "active run" will be added to the output.
+		:param active_start_to_include: If given, the "active run" will be added to the output.
 		"""
+
+		if active_start_to_include is not None and active_start_to_include.date() != day:
+			raise ValueError("Invalid day for active_start_to_include passed.")
 
 		# Add the year to the printout if it's not the current year
 		date_fmt:str = "%d.%m." if day.year == dt.date.today().year else "%d.%m.%Y"
@@ -1174,10 +1056,16 @@ class Work(object):
 			day.strftime("%a"),
 			day.strftime(date_fmt),
 			len(records),
-			" (+ active run)" if active_run_to_include is not None else "",
+			" (+ active run)" if active_start_to_include is not None else "",
 		))
 
-		if active_run_to_include is not None:
+		active_run_to_include: Optional[Record] = None
+		if active_start_to_include is not None:
+			# For a future run, we have to select an end time, so we just choose the start time (= 0m).
+			active_run_to_include = Record(
+				start=active_start_to_include,
+				end=max(active_start_to_include, self._dt_now_stripped())
+			)
 			records.append(active_run_to_include)
 
 		total_minutes:float = 0.0
@@ -1203,13 +1091,18 @@ class Work(object):
 
 			prin_table.add_row(row)
 
-		if active_run_to_include is not None:
+		if active_start_to_include is not None:
 			# Note: If we were to just add a row to the table, the first column would
 			# be too wide (the color codes are not handled correctly by PrinTable).
+			# If we fix the color code handling, we can change this.
+			active_run_end: str = "now"
+			# Run lies in the future
+			if active_start_to_include > self._dt_now_stripped():
+				active_run_end = "?  "
 			prin_table.rows[-1][0] = "{} – {}  ".format(
-				active_run_to_include.start.strftime(TIME_FORMAT),
-				Color.color("now", Color.BLUE),
-			)
+					active_start_to_include.strftime(TIME_FORMAT),
+					Color.color(active_run_end, Color.BLUE),
+				)
 
 		for row in prin_table.printable():
 			result.append("".join(row).strip())
@@ -1247,6 +1140,23 @@ class Work(object):
 			print_breaks=True,
 			only_time=False,
 		)
+
+
+	# export #
+
+	def export(self, args) -> None:
+		""" Export any day or range of days as CSV. """
+		selected_days: List[dt.date] = self.get_selected_days(args)
+		writer = csv.writer(sys.stdout, lineterminator=os.linesep)
+
+		assert consts.PROTOCOL_VERSION == 3
+		writer.writerow(["start", "end", "category", "message"])
+
+		date: dt.date
+		for date in selected_days:
+			record: Record
+			for record in self.dao.get_entries(date=date):
+				writer.writerow(record.to_protocol_row())
 
 
 	# edit + remove #
@@ -1304,8 +1214,8 @@ class Work(object):
 			return old_val
 
 		try:
-			return self.resolve_time_argument(argument=user_choice,
-				baseline_date=old_val.date(), rounding_mode=RoundingMode.NONE)
+			return dt_parse.resolve_time_argument(argument=user_choice,
+				baseline_date=old_val.date(), rounding_mode=dt_parse.RoundingMode.NONE)
 		except ValueError as e:
 			print(f"{Color.color('Parse error', Color.RED)}: {str(e)}")
 			return self._new_time_or_not(time_name, old_val)
@@ -1373,6 +1283,9 @@ class Work(object):
 			self.dao.update_info_file()
 
 
+	# vacation #
+
+
 	def manage_vacation(self, args) -> None:
 		""" Manage vacation days (add, remove, list). """
 
@@ -1388,17 +1301,26 @@ class Work(object):
 		self._list_vacation_days(vacation_year=vacation_year)
 
 
-	def _add_or_remove_vacation_day(self, add, remove) -> None:
+	def _add_or_remove_vacation_day(self, add: str, remove: str) -> None:
 		""" If add is set, add the day. If remove is, remove. """
 
+		if add is not None and remove is not None:
+			raise ValueError("Can either add or remove, not both.")
+
 		date_arg = add or remove
-		vacation_date: dt.date = self.resolve_date_argument(date_arg)
+		vacation_date: dt.date = dt_parse.resolve_date_argument(date_arg)
 		vacation_file = VacationFile(work_directory=self.base_dir, year=vacation_date.year)
 
+		action: str = ""
 		if add:
 			vacation_file.add(date=vacation_date)
+			action = "Added"
 		elif remove:
 			vacation_file.remove(date=vacation_date)
+			action = "Removed"
+
+		if action:
+			print(f"{action} {vacation_date.strftime(DATE_FORMAT)}")
 
 
 	def _list_vacation_days(self, vacation_year: int) -> None:
@@ -1419,9 +1341,12 @@ class Work(object):
 	def rehash(self, args) -> None:
 		""" Recompute the info file checksum (after reconfirming). """
 
-		userSays:str = input("Do you really want to update the verification checksum?"
-			+ " This will validate all possibly erroneous manual edits! [y/N]\n")
-		if userSays.lower() in "yj":
+		userSays:str = input(
+			"Do you really want to update the verification checksum?\n"
+			+ "This will validate all possibly erroneous manual edits!\n"
+			+ "[y/N] "
+		)
+		if userSays.lower() == "y":
 			self.dao.update_info_file()
 			print("Checksum updated")
 		else:
@@ -1682,7 +1607,7 @@ class Work(object):
 		wd:int = day.weekday()
 		monday:dt.date = day - dt.timedelta(days=wd)
 		sunday:dt.date = monday + dt.timedelta(days=6)
-		week:List[dt.date] = self._get_period(period_start=monday, period_end=sunday)
+		week:List[dt.date] = util.get_period(period_start=monday, period_end=sunday)
 
 		if day not in week:
 			raise RuntimeError("Invalid week calculated")
@@ -1697,22 +1622,7 @@ class Work(object):
 		date_next_month:dt.date = first + dt.timedelta(days=32) # Get a day from the following month
 		last = date_next_month - dt.timedelta(days=date_next_month.day) # 7th - 7 = last of month before
 
-		return self._get_period(period_start=first, period_end=last)
-
-
-	def _get_period(self, period_start:dt.date, period_end:dt.date) -> List[dt.date]:
-		""" Return a period defined by two dates. Order of start and end does not influence the result. """
-
-		period_ends:List[dt.date] = sorted([period_start, period_end])
-		start_day, end_day = period_ends
-
-		period:List[dt.date] = []
-		iterated_day = start_day
-		while iterated_day <= end_day:
-			period.append(iterated_day)
-			iterated_day += dt.timedelta(days=1)
-
-		return period
+		return util.get_period(period_start=first, period_end=last)
 
 
 ### Other classes ###
@@ -1752,11 +1662,11 @@ class InvalidOperationWarning(Warning):
 ### Main program trigger ###
 
 def main():
-	Work().main()
-
-if __name__ == "__main__":
 	try:
-		main()
+		Work().main()
 	except KeyboardInterrupt:
 		print("Cancelled")
 		sys.exit(130)
+
+if __name__ == "__main__":
+	main()

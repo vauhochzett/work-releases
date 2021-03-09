@@ -19,6 +19,7 @@ STATUS_NAMES = ["status", "s"]
 HOURS_NAMES =  ["hours", "h"]
 LIST_NAMES =   ["list",   "ls"]
 DAY_NAME =      "day"
+EXPORT_NAME =   "export"
 EDIT_NAMES =   ["edit",   "e"]
 REMOVE_NAMES = ["remove", "rm"]
 VACATION_NAME = "vacation"
@@ -105,6 +106,7 @@ MODES: Dict[str, Mode] = {
 			'"list --include-active --with-breaks --list-empty"'
 		)
 	),
+	EXPORT_NAME: Mode(EXPORT_NAME, help="Export records as CSV."),
 	EDIT_NAMES[0]: Mode(
 		EDIT_NAMES,
 		help="Edit protocol records",
@@ -217,19 +219,27 @@ class Arguments:
 		hours_mode.add_argument("-n", "--no-pause", action="store_true", dest="h_no_pause",
 			help="Do not assume a pause when calculating the \"time finished\".")
 
+		# Parent parser for date ranges
+		date_selection_parent = argparse.ArgumentParser(add_help=False)
+		date_selection_modes = date_selection_parent.add_mutually_exclusive_group()
+		date_selection_modes.add_argument("-d", "--date", metavar="DATE",
+			help=f"Any DATE – {date_help_text}")
+		date_selection_modes.add_argument("-1", "--yesterday", action="store_const", dest="date",
+			const="yesterday", help="Short-hand for --date yesterday.")
+		date_selection_modes.add_argument("-D", "--day", metavar="DAY",
+			help="A weekday (full or abbreviated), such as \"Mon\", \"su\" or \"wednesday\".")
+		date_selection_modes.add_argument("-p", "--period", metavar="DATE", nargs=2,
+			help="A specified period, defined by two DATEs.")
+		date_selection_modes.add_argument("-w", "--week", action="store_true", help="The current week.")
+		date_selection_modes.add_argument("-m", "--month", action="store_true", help="The current month.")
+
+		MODES[LIST_NAMES[0]].parents.append(date_selection_parent)
+		MODES[EXPORT_NAME].parents.append(date_selection_parent)
+
 		# PROTOCOL interaction modes
 
 		list_mode = MODES[LIST_NAMES[0]].add_as_parser(modes)
 		list_mode.set_defaults(func=program.list_entries)
-		list_mode_modes = list_mode.add_mutually_exclusive_group()
-		list_mode_modes.add_argument("-d", "--date", metavar="DATE", help=date_help_text)
-		list_mode_modes.add_argument("-1", "--yesterday", action="store_const", dest="date",
-			const="yesterday", help="Short-hand for --date yesterday.")
-		list_mode_modes.add_argument("-y", "--day", metavar="DAY",
-			help="A weekday (full or abbreviated), such as \"Mon\", \"su\" or \"wednesday\".")
-		list_mode_modes.add_argument("-p", "--period", metavar="DATE", nargs=2, help="List a specified period.")
-		list_mode_modes.add_argument("-w", "--week", action="store_true", help="List the current week.")
-		list_mode_modes.add_argument("-m", "--month", action="store_true", help="List the current month.")
 		list_mode.add_argument("-e", "--list-empty", action="store_true", help="Include empty days.")
 		list_mode.add_argument("-i", "--include-active", action="store_true", help="Include the active run.")
 		list_mode.add_argument("-b", "--with-breaks", action="store_true", help="Also show break lengths.")
@@ -238,6 +248,9 @@ class Arguments:
 
 		day_mode = MODES[DAY_NAME].add_as_parser(modes)
 		day_mode.set_defaults(func=program.day)
+
+		export_mode = MODES[EXPORT_NAME].add_as_parser(modes)
+		export_mode.set_defaults(func=program.export)
 
 		edit_mode = MODES[EDIT_NAMES[0]].add_as_parser(modes)
 		edit_mode.set_defaults(func=program.edit)

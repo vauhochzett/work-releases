@@ -16,7 +16,7 @@ def verify_date_arguments(
         return
 
     if year is None or (month is None and day is not None):
-        raise TypeError("Invalid combination of year, month and day")
+        raise ValueError("Invalid combination of year, month and day")
 
     month = month or 1
     day = day or 1
@@ -27,6 +27,25 @@ def verify_date_arguments(
 def minutes_difference(start: dt.datetime, end: dt.datetime) -> float:
     """ Calculates the minutes between start and end time. If end < start the result is negative! """
     return (end - start) / dt.timedelta(minutes=1)
+
+
+def get_period(period_start:dt.date, period_end:dt.date) -> List[dt.date]:
+    """
+    Return a period defined by two dates.
+
+    The order of start and end does not influence the result.
+    """
+
+    period_ends:List[dt.date] = sorted([period_start, period_end])
+    start_day, end_day = period_ends
+
+    period:List[dt.date] = []
+    iterated_day = start_day
+    while iterated_day <= end_day:
+        period.append(iterated_day)
+        iterated_day += dt.timedelta(days=1)
+
+    return period
 
 
 class PrinTable:
