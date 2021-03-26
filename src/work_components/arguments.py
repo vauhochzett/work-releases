@@ -147,6 +147,7 @@ class Arguments:
 
 		# Shared help texts
 		date_help_text = "Either a date (such as \"12.\", \"1.1.\" or \"5.09.19\"), or any prefix of \"today\" or \"yesterday\"."
+		# TODO Consider if / how the keyword "again" should be documented
 		time_help_text = "Either a time (such as \"1:20\" or \"12:1\") or \"now\" for the current time (rounded)."
 
 		# Parent parser for optional entry fields
@@ -216,8 +217,6 @@ class Arguments:
 			help=target_arg_help_text_stub + "a workday of the specified length in hours")
 		hours_target.add_argument("-8", "--eight", action="store_const", dest="h_target", const=8,
 			help=target_arg_help_text_stub + "an 8 hour day (equivalent to --target 8).")
-		hours_mode.add_argument("-n", "--no-pause", action="store_true", dest="h_no_pause",
-			help="Do not assume a pause when calculating the \"time finished\".")
 
 		# Parent parser for date ranges
 		date_selection_parent = argparse.ArgumentParser(add_help=False)
@@ -282,7 +281,7 @@ class Arguments:
 			help="Create a default runtime configuration with all currently active options.")
 		config_mode_modes.add_argument("-e", "--expected", action="store_true",
 			help="Print the contents of an expected runtime configuration file.")
-		config_mode_modes.add_argument("-s", "--see", choices=["dir", "holidays", "autopause"],
+		config_mode_modes.add_argument("-s", "--see", choices=["dir", "expected hours", "holidays"],
 			help="Check how work is configured (see --help for options).")
 
 		rehash_mode = MODES[REHASH_NAME].add_as_parser(modes)

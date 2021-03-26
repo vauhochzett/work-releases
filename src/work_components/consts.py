@@ -35,3 +35,6 @@ YEAR_DIR_PATTERN = r"\d{4}"
 MONTH_DIR_PATTERN = r"(0[1-9]|1[0-2])"
 DAY_PATTERN = r"([0-2][0-9]|3[0-1])"
 DAY_FILE_PATTERN = DAY_PATTERN + r"\." + PROTOCOL_FILE_EXTENSION
+
+# Dates
+WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]

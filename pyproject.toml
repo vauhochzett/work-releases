@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "work"
-version = "0.95"
+version = "0.96.0"
 description = "Manual time tracking via a CLI that works similarly to git."
 authors = ["Valentin <noemail@example.com>"]
 packages = [

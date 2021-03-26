@@ -6,7 +6,8 @@ import datetime as dt
 import io
 import json
 import os
-from typing import IO, Dict, List, Optional, Tuple
+from typing import IO, Dict, List, Optional, Set, Tuple
+from work_components import consts
 
 from work_components.consts import DATE_FORMAT, RC_FILE_PATH
 
@@ -15,10 +16,10 @@ from work_components.consts import DATE_FORMAT, RC_FILE_PATH
 # - Add object to __init__()
 # - Add to _dump(), _load()
 # - Implement check in _ensure_dict_correctness()
-# - Add example data to create_rc_file()
+# - Add example data to _example_rc()
+# - (optional) Add verification to verify_configuration()
 # In work.py:
 # - Add actual functionality related to the configuration
-# - (optional) Add verification to verify_configuration()
 # - (optional) Add see target to see()
 
 
@@ -32,66 +33,12 @@ class RCError(IOError):
 
 class RC(object):
 
+    expected_hours_k = "expected_hours"
     reduced_hour_days_k = "reduced_hour_days"
-    autopause_k = "automatic_lunch_break"
-    ap_start_k = "start"
-    ap_end_k = "end"
-    ap_time_keys = [ap_start_k, ap_end_k]
 
     def __init__(self):
+        self.expected_hours: Optional[Dict[str, float]] = None
         self.reduced_hour_days: Dict[dt.date, float] = {}
-        self.autopause: Optional[Dict[str, dt.time]] = None
-
-    ### Data access ###
-
-    def get_autopause_times_today(self) -> Tuple[dt.datetime, dt.datetime]:
-        """
-		Returns the autopause times formatted as datetime objects.
-		Raises if not set!
-		"""
-
-        pause_start: dt.time
-        pause_end: dt.time
-        pause_start, pause_end = self.get_autopause_times()
-
-        pause_start_dt: dt.datetime
-        pause_end_dt: dt.datetime
-        pause_start_dt, pause_end_dt = [
-            dt.datetime.combine(dt.date.today(), t) for t in [pause_start, pause_end]
-        ]
-
-        return (pause_start_dt, pause_end_dt)
-
-    def get_autopause_times_strf(self, time_format: str) -> Tuple[str, str]:
-        """
-		Returns the autopause times formatted as strings accordingto the given format string.
-		Raises if not set!
-		"""
-
-        pause_start: dt.time
-        pause_end: dt.time
-        pause_start, pause_end = self.get_autopause_times()
-
-        pause_start_str: str
-        pause_end_str: str
-        pause_start_str, pause_end_str = [
-            t.strftime(time_format) for t in [pause_start, pause_end]
-        ]
-
-        return (pause_start_str, pause_end_str)
-
-    def get_autopause_times(self) -> Tuple[dt.time, dt.time]:
-        """
-		Retrieves the autopause times.
-		Raises if not set!
-		"""
-
-        if self.autopause is None:
-            raise RuntimeError("Tried to retrieve autopause times that were not set!")
-
-        pause_start: dt.time = self.autopause[RC.ap_start_k]
-        pause_end: dt.time = self.autopause[RC.ap_end_k]
-        return (pause_start, pause_end)
 
     ### I/O ###
 
@@ -100,14 +47,10 @@ class RC(object):
 
         # Convert data to JSON-formattable dict
         data: Dict = {
+            RC.expected_hours_k: self.expected_hours,
             RC.reduced_hour_days_k: {
                 d.strftime(DATE_FORMAT): h for (d, h) in self.reduced_hour_days.items()
             },
-            RC.autopause_k: (
-                None
-                if self.autopause is None
-                else {k: v.strftime(TIME_FORMAT) for (k, v) in self.autopause.items()}
-            ),
         }
         RC._ensure_dict_correctness(data)
 
@@ -119,35 +62,45 @@ class RC(object):
         data = json.load(rc_file)
         RC._ensure_dict_correctness(data)
 
+        self.expected_hours = data[RC.expected_hours_k]
+
         self.reduced_hour_days = {
             dt.datetime.strptime(date_str, DATE_FORMAT).date(): hours
             for date_str, hours in data[RC.reduced_hour_days_k].items()
         }
 
-        if data[RC.autopause_k] is None:
-            self.autopause = data[RC.autopause_k]
-        else:
-            self.autopause = {
-                k: dt.datetime.strptime(v, TIME_FORMAT).time()
-                for k, v in data[RC.autopause_k].items()
-            }
+
+    def verify_configuration(self) -> None:
+        """
+        Ensure that the configuration contains all necessary info.
+        Checks:
+        - If reduced hour days for the current year exist.
+        """
+
+        # TODO Solve this differently when vacations + holidays are unified
+
+        current_year:int = dt.date.today().year
+        has_current_year:bool = False
+        for day, _ in self.reduced_hour_days.items():
+            if day.year == current_year:
+                has_current_year = True
+                break
+
+        if not has_current_year:
+            raise IOError("RC file " + RC.path() + " does not contain reduced hour days"
+                + " for " + str(current_year) + ". Please add at least one.")
+
+    ### Static methods ###
 
     @staticmethod
     def create_rc_file() -> None:
-        """ Create a RC file with minimum required values. """
+        """ Create a RC file with default values. """
 
         if os.path.lexists(RC_FILE_PATH):
             raise FileExistsError()
 
         # Create RC with default values
-        rc = RC()
-
-        rc.reduced_hour_days = {
-            dt.date(dt.date.today().year, 1, 1): 0.0,
-        }
-
-        rc.autopause = None
-
+        rc: RC = RC._default_rc()
         with open(RC_FILE_PATH, "w") as rc_file:
             rc._dump(rc_file)
 
@@ -156,21 +109,23 @@ class RC(object):
     @staticmethod
     def example_rc_file() -> str:
         """ Create the contents of an example RC file, setting all keys. """
-
-        rc = RC()
-
-        rc.reduced_hour_days = {
-            dt.date(2020, 11, 20): 2.0,
-        }
-
-        rc.autopause = {
-            RC.ap_start_k: dt.time(12, 00),
-            RC.ap_end_k: dt.time(13, 00),
-        }
-
+        rc: RC = RC._default_rc()
         with io.StringIO() as output:
             rc._dump(output)
             return output.getvalue()
+
+    @staticmethod
+    def _default_rc():
+        # type: () -> RC
+        """ Create an example RC object with mandatory values set. """
+        rc = RC()
+        rc.expected_hours = {
+            d: v for d, v in zip(consts.WEEKDAYS, [8.0] * 5 + [0.0] * 2)
+        }
+        rc.reduced_hour_days = {
+            dt.date(dt.date.today().year, 1, 1): 0.0,
+        }
+        return rc
 
     @staticmethod
     def load_rc():  # -> RC
@@ -194,18 +149,44 @@ class RC(object):
     def _ensure_dict_correctness(data: Dict) -> None:
         """ Ensure that the dict is fit for JSON (de)serialization. Raises if not. """
 
-        # TODO this is duplicate code, symmetric difference already checks missing keys
-        expected_keys: List[str] = [RC.reduced_hour_days_k, RC.autopause_k]
+        expected_keys: List[str] = [RC.expected_hours_k, RC.reduced_hour_days_k]
         for k in expected_keys:
             if k not in data:
-                raise RCError("Missing expected key {}".format(k))
+                raise RCError(f'Missing expected key "{k}"')
 
-        # Keys in either expected or dict, but NOT both
-        non_overlapping_keys = set(data.keys()).symmetric_difference(expected_keys)
-        if len(non_overlapping_keys) != 0:
-            raise RCError("Unexpected key(s): {}".format(non_overlapping_keys))
+        for k in data:
+            if k not in expected_keys:
+                raise RCError(f'Unexpected key "{k}"')
 
         pop_key = lambda l, k: l.pop(l.index(k))
+
+        # Verify expected_hours
+        e_h = data[pop_key(expected_keys, RC.expected_hours_k)]
+        ## Expected hours may be None or { "Monday": 8.0, Tuesday: 0.0, ... }
+        if e_h is not None:
+            if unexpected_days := set(e_h.keys()) - set(consts.WEEKDAYS):
+                raise RCError(
+                    f"Unexpected key(s) for {RC.expected_hours_k}: "
+                    + ", ".join(unexpected_days)
+                    + f"; expects one of: {', '.join(consts.WEEKDAYS)}"
+                )
+
+            if missing_days := set(consts.WEEKDAYS) - set(e_h.keys()):
+                raise RCError(
+                    f"Missing expected key(s) for {RC.expected_hours_k}: "
+                    + ", ".join(missing_days)
+                )
+
+            if invalid_hours := [
+                expected_hour_value
+                for expected_hour_value in e_h.values()
+                if expected_hour_value < 0 or expected_hour_value > 24
+            ]:
+                raise RCError(
+                    f"Invalid value(s) for {RC.expected_hours_k}: "
+                    + ", ".join([str(i_h) for i_h in invalid_hours])
+                    + "; expects values in (0, 24)."
+                )
 
         # Verify reduced_hour_days
         r_h_d = data[pop_key(expected_keys, RC.reduced_hour_days_k)]
@@ -218,25 +199,6 @@ class RC(object):
                 raise RCError(f"Invalid value for date: {date_str}")
             if type(hours) is not float or hours < 0.0 or hours > 8.0:
                 raise RCError(f"Invalid value for hours: {hours}")
-
-        # Verify autopause
-        ap = data[pop_key(expected_keys, RC.autopause_k)]
-        # ap may be None or { "start": ..., "end": ...}
-        if ap is not None:
-            if list(ap.keys()) != RC.ap_time_keys:
-                raise RCError(
-                    'Missing key(s) in item "{}"!\n  Expected keys: {}, but got: {}'.format(
-                        RC.autopause_k, RC.ap_time_keys, ap
-                    )
-                )
-            try:
-                [dt.datetime.strptime(x, TIME_FORMAT) for x in ap.values()]
-            except (ValueError, TypeError):
-                raise RCError(
-                    'Invalid value(s) in item "{}"!\n  Expected format: {}, but got: {}'.format(
-                        RC.autopause_k, TIME_FORMAT, ap
-                    )
-                )
 
         if len(expected_keys) > 0:
             raise RuntimeError("Missed a key!")

@@ -6,7 +6,7 @@ from enum import Enum
 import re
 from typing import Optional, List, Tuple
 
-from work_components import util
+from work_components import consts, util
 
 
 class RoundingMode(Enum):
@@ -105,7 +105,7 @@ def resolve_day_argument(argument:str) -> dt.date:
     today:dt.date = dt.date.today()
     last_seven_days:List[dt.date] = util.get_period(period_start=today-dt.timedelta(days=6), period_end=today)
     indices:List[int] = [d.weekday() for d in last_seven_days]
-    day_names:List[str] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    day_names:List[str] = [d.lower() for d in consts.WEEKDAYS]
     # Build a list of the last seven weekday names in the order they appeared (ending today).
     day_names = [day_names[i] for i in indices]
 
