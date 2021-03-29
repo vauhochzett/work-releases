@@ -39,8 +39,7 @@ def generate():
     mode: Mode
     for mode in MODES.values():
         completions_file.append(
-            mode.create_fish_completion(all_modes=["$work_cmds"])
-            + "\n"
+            mode.create_fish_completion(all_modes=["$work_cmds"]) + "\n"
         )
 
     with open(os.path.join(COMPLETIONS_DIR, f"{NAME}.fish"), "w") as f:

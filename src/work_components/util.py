@@ -29,17 +29,17 @@ def minutes_difference(start: dt.datetime, end: dt.datetime) -> float:
     return (end - start) / dt.timedelta(minutes=1)
 
 
-def get_period(period_start:dt.date, period_end:dt.date) -> List[dt.date]:
+def get_period(period_start: dt.date, period_end: dt.date) -> List[dt.date]:
     """
     Return a period defined by two dates.
 
     The order of start and end does not influence the result.
     """
 
-    period_ends:List[dt.date] = sorted([period_start, period_end])
+    period_ends: List[dt.date] = sorted([period_start, period_end])
     start_day, end_day = period_ends
 
-    period:List[dt.date] = []
+    period: List[dt.date] = []
     iterated_day = start_day
     while iterated_day <= end_day:
         period.append(iterated_day)

@@ -10,15 +10,17 @@ from work_components import consts, util
 
 
 class RoundingMode(Enum):
-	NONE = 0
-	DOWN = 1
-	UP = 2
+    NONE = 0
+    DOWN = 1
+    UP = 2
 
 
 # time resolution and parsing #
 
 
-def resolve_time_argument(argument: str, baseline_date: dt.date, rounding_mode: RoundingMode) -> dt.datetime:
+def resolve_time_argument(
+    argument: str, baseline_date: dt.date, rounding_mode: RoundingMode
+) -> dt.datetime:
     """ Parse the input to the time argument. Important: This function only understands mode-agnostic times. """
 
     if argument == "now":
@@ -30,7 +32,9 @@ def resolve_time_argument(argument: str, baseline_date: dt.date, rounding_mode: 
     return dt.datetime.combine(baseline_date, parsed_time)
 
 
-def round_time(baseline_datetime: dt.datetime, rounding_mode: RoundingMode, buckets:int = 15) -> dt.datetime:
+def round_time(
+    baseline_datetime: dt.datetime, rounding_mode: RoundingMode, buckets: int = 15
+) -> dt.datetime:
     """
     Round the given baseline_datetime based on the given rounding_mode.
 
@@ -75,7 +79,7 @@ def parse_time_str(argument: str) -> dt.time:
     match = re.fullmatch(r"(\d{1,2}):(\d{1,2})", argument)
 
     if not match:
-        raise ValueError("Invalid time string \"" + argument + "\" given; see --help")
+        raise ValueError('Invalid time string "' + argument + '" given; see --help')
 
     hour = int(match.group(1))
     minute = int(match.group(2))
@@ -97,19 +101,21 @@ def resolve_date_argument(argument: str) -> dt.date:
     return parse_date_str(argument)
 
 
-def resolve_day_argument(argument:str) -> dt.date:
+def resolve_day_argument(argument: str) -> dt.date:
     """ Parse the input to the day argument. """
     if not argument:
         raise ValueError("Empty day argument is not parseable.")
 
-    today:dt.date = dt.date.today()
-    last_seven_days:List[dt.date] = util.get_period(period_start=today-dt.timedelta(days=6), period_end=today)
-    indices:List[int] = [d.weekday() for d in last_seven_days]
-    day_names:List[str] = [d.lower() for d in consts.WEEKDAYS]
+    today: dt.date = dt.date.today()
+    last_seven_days: List[dt.date] = util.get_period(
+        period_start=today - dt.timedelta(days=6), period_end=today
+    )
+    indices: List[int] = [d.weekday() for d in last_seven_days]
+    day_names: List[str] = [d.lower() for d in consts.WEEKDAYS]
     # Build a list of the last seven weekday names in the order they appeared (ending today).
     day_names = [day_names[i] for i in indices]
 
-    match:Tuple[int, float] = (0, 0.0)
+    match: Tuple[int, float] = (0, 0.0)
     argument = argument.lower()
     for day_name in day_names:
         # Full match
@@ -152,9 +158,9 @@ def parse_date_str(argument: str) -> dt.date:
     # The month and year might not be given; in that case we use the current one
     today = dt.date.today()
 
-    given_month:Optional[str] = match.group(3)
+    given_month: Optional[str] = match.group(3)
     month = int(given_month) if given_month is not None else today.month
-    given_year:Optional[str] = match.group(4)
+    given_year: Optional[str] = match.group(4)
     year: int = today.year
     if given_year is not None:
         if len(given_year) == 2:

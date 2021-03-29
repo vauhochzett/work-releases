@@ -8,6 +8,9 @@ from typing import List, Tuple
 from work_components import util
 
 
+# fmt: off
+
+
 def test_verify_date_arguments():
     """ Tests for util.verify_date_arguments() """
     for y, m, d in [

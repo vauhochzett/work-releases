@@ -2,14 +2,13 @@
 
 """ The DAO for the runtime configuration file. """
 
-import datetime as dt
 import io
 import json
 import os
-from typing import IO, Dict, List, Optional, Set, Tuple
+from typing import IO, Dict, List, Optional
 from work_components import consts
 
-from work_components.consts import DATE_FORMAT, RC_FILE_PATH
+from work_components.consts import RC_FILE_PATH
 
 # When a new key is to be added:
 # - Add key string as class variable
@@ -34,11 +33,9 @@ class RCError(IOError):
 class RC(object):
 
     expected_hours_k = "expected_hours"
-    reduced_hour_days_k = "reduced_hour_days"
 
     def __init__(self):
         self.expected_hours: Optional[Dict[str, float]] = None
-        self.reduced_hour_days: Dict[dt.date, float] = {}
 
     ### I/O ###
 
@@ -48,9 +45,6 @@ class RC(object):
         # Convert data to JSON-formattable dict
         data: Dict = {
             RC.expected_hours_k: self.expected_hours,
-            RC.reduced_hour_days_k: {
-                d.strftime(DATE_FORMAT): h for (d, h) in self.reduced_hour_days.items()
-            },
         }
         RC._ensure_dict_correctness(data)
 
@@ -63,32 +57,6 @@ class RC(object):
         RC._ensure_dict_correctness(data)
 
         self.expected_hours = data[RC.expected_hours_k]
-
-        self.reduced_hour_days = {
-            dt.datetime.strptime(date_str, DATE_FORMAT).date(): hours
-            for date_str, hours in data[RC.reduced_hour_days_k].items()
-        }
-
-
-    def verify_configuration(self) -> None:
-        """
-        Ensure that the configuration contains all necessary info.
-        Checks:
-        - If reduced hour days for the current year exist.
-        """
-
-        # TODO Solve this differently when vacations + holidays are unified
-
-        current_year:int = dt.date.today().year
-        has_current_year:bool = False
-        for day, _ in self.reduced_hour_days.items():
-            if day.year == current_year:
-                has_current_year = True
-                break
-
-        if not has_current_year:
-            raise IOError("RC file " + RC.path() + " does not contain reduced hour days"
-                + " for " + str(current_year) + ". Please add at least one.")
 
     ### Static methods ###
 
@@ -122,9 +90,6 @@ class RC(object):
         rc.expected_hours = {
             d: v for d, v in zip(consts.WEEKDAYS, [8.0] * 5 + [0.0] * 2)
         }
-        rc.reduced_hour_days = {
-            dt.date(dt.date.today().year, 1, 1): 0.0,
-        }
         return rc
 
     @staticmethod
@@ -149,7 +114,7 @@ class RC(object):
     def _ensure_dict_correctness(data: Dict) -> None:
         """ Ensure that the dict is fit for JSON (de)serialization. Raises if not. """
 
-        expected_keys: List[str] = [RC.expected_hours_k, RC.reduced_hour_days_k]
+        expected_keys: List[str] = [RC.expected_hours_k]
         for k in expected_keys:
             if k not in data:
                 raise RCError(f'Missing expected key "{k}"')
@@ -177,10 +142,11 @@ class RC(object):
                     + ", ".join(missing_days)
                 )
 
+            min_hours, max_hours = consts.ALLOWED_WORK_HOURS
             if invalid_hours := [
                 expected_hour_value
                 for expected_hour_value in e_h.values()
-                if expected_hour_value < 0 or expected_hour_value > 24
+                if expected_hour_value < min_hours or expected_hour_value > max_hours
             ]:
                 raise RCError(
                     f"Invalid value(s) for {RC.expected_hours_k}: "
@@ -188,18 +154,5 @@ class RC(object):
                     + "; expects values in (0, 24)."
                 )
 
-        # Verify reduced_hour_days
-        r_h_d = data[pop_key(expected_keys, RC.reduced_hour_days_k)]
-        date_str: str
-        hours: float
-        for date_str, hours in r_h_d.items():
-            try:
-                dt.datetime.strptime(date_str, DATE_FORMAT)
-            except ValueError:
-                raise RCError(f"Invalid value for date: {date_str}")
-            if type(hours) is not float or hours < 0.0 or hours > 8.0:
-                raise RCError(f"Invalid value for hours: {hours}")
-
         if len(expected_keys) > 0:
             raise RuntimeError("Missed a key!")
-

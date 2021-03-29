@@ -7,7 +7,7 @@ import datetime as dt
 import os
 import pathlib
 import re
-from typing import Iterable, List, Optional, Tuple
+from typing import Iterable, List, Optional
 
 from work_components import util
 from work_components.consts import (
@@ -24,8 +24,6 @@ from work_components.consts import (
 
 class Record(object):
     """ A protocol record. Invariant: start <= end """
-
-    NO_CATEGORY: str = "<uncategorized>"
 
     def __init__(
         self,
@@ -81,7 +79,7 @@ class Record(object):
         """ Formatted Record. """
         return '{} ({}) "{}"'.format(
             self.strftime(format_s),
-            self.category or Record.NO_CATEGORY,
+            self.category or "",
             self.message,
         )
 
@@ -118,10 +116,7 @@ class Record(object):
         ):
             raise Record.UnmergeableError("Time does not overlap or touch.")
 
-        if not (
-            self.category == other.category
-            and self.message == other.message
-        ):
+        if not (self.category == other.category and self.message == other.message):
             raise Record.UnmergeableError("Category or message differ.")
 
         return Record(
@@ -141,10 +136,16 @@ class Record(object):
 
         # <MIGRATE-v2-to-v3> functionality. To be removed in v1!
         if len(row) == 2:
-            raise IOError(f"Detected old protocol version. Please migrate using v0.93 and then try again.")
+            raise IOError(
+                "Detected old protocol version. "
+                "Please migrate using v0.93 and then try again."
+            )
 
         if len(row) != 4:
-            raise IOError(f"Detected corrupted protocol row; please fix manually (expected 4 elements, got {len(row)}).")
+            raise IOError(
+                f"Detected corrupted protocol row (expected 4 elements, got {len(row)}). "
+                "Please fix manually."
+            )
 
         start: str
         end: str
@@ -153,7 +154,9 @@ class Record(object):
         start, end, category, message = row
 
         parse = lambda x: dt.datetime.strptime(x, DATETIME_FORMAT)
-        return Record(start=parse(start), end=parse(end), category=category, message=message)
+        return Record(
+            start=parse(start), end=parse(end), category=category, message=message
+        )
 
     class UnmergeableError(Exception):
         def __init__(self, msg):
@@ -193,9 +196,7 @@ class ProtocolMeta(object):
         raise NotImplementedError()
 
     @staticmethod
-    def relative_path(
-        year: int = None, month: int = None, day: int = None
-    ) -> str:
+    def relative_path(year: int = None, month: int = None, day: int = None) -> str:
         """
         Return any protocol path, up to an individual file.
 
@@ -206,7 +207,9 @@ class ProtocolMeta(object):
 
         year_dir: str = str(year) if year is not None else ""
         month_dir: str = f"{month:0>2}" if month is not None else ""
-        day_file: str = "{:0>2}.{}".format(day, PROTOCOL_FILE_EXTENSION) if day is not None else ""
+        day_file: str = (
+            "{:0>2}.{}".format(day, PROTOCOL_FILE_EXTENSION) if day is not None else ""
+        )
 
         return os.path.join(year_dir, month_dir, day_file)
 
@@ -217,9 +220,9 @@ class ProtocolDay(ProtocolMeta):
     def __init__(self, date: dt.date, root_directory: pathlib.Path):
         """ Ctor. """
         self._date = date
-        self._path = root_directory.joinpath(self.relative_path(
-            year=date.year, month=date.month, day=date.day
-        ))
+        self._path = root_directory.joinpath(
+            self.relative_path(year=date.year, month=date.month, day=date.day)
+        )
 
     @property
     def date(self) -> dt.date:
@@ -356,7 +359,9 @@ class Protocol(ProtocolMeta):
                 "month",
                 remove_parent_if_empty=True,
             ):
-                children: List[pathlib.Path] = sorted(month.iterdir(), key=lambda c: c.name)
+                children: List[pathlib.Path] = sorted(
+                    month.iterdir(), key=lambda c: c.name
+                )
 
                 if not children:
                     month.rmdir()
@@ -367,20 +372,20 @@ class Protocol(ProtocolMeta):
                     if not child.is_file():
                         raise IOError(
                             "Dirty protocol directory; expected day files, "
-                            f"found folder \"{child.resolve()}\""
+                            f'found folder "{child.resolve()}"'
                         )
                     match = re.fullmatch(DAY_FILE_PATTERN, child.name)
                     if not match:
                         raise IOError(
                             "Dirty protocol directory; expected day files, "
-                            f"found irregularly named file \"{child.resolve()}\""
+                            f'found irregularly named file "{child.resolve()}"'
                             f"Expected pattern: {DAY_FILE_PATTERN}"
                         )
                     yield ProtocolDay(
                         date=dt.date(
                             year=int(year.name),
                             month=int(month.name),
-                            day=int(match.group(1))
+                            day=int(match.group(1)),
                         ),
                         root_directory=self.directory,
                     )
@@ -410,12 +415,12 @@ class Protocol(ProtocolMeta):
             if not child.is_dir():
                 raise IOError(
                     f"Dirty protocol directory; expected {name_for_error} folders, "
-                    f"found regular file: \"{child.resolve()}\""
+                    f'found regular file: "{child.resolve()}"'
                 )
             if not re.fullmatch(child_pattern, child.name):
                 raise IOError(
                     f"Dirty protocol directory; expected {name_for_error} folders, "
-                    f"found irregularly named folder: \"{child.resolve()}\"\n"
+                    f'found irregularly named folder: "{child.resolve()}"\n'
                     f"Expected pattern: {child_pattern}"
                 )
             yield child

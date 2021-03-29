@@ -52,11 +52,13 @@ class WorkDao(object):
 
     ### Interface ###
 
-    def start_run(self, start_time: dt.datetime) -> None:
+    def start_run(self, start_time: dt.datetime, force: bool = False) -> None:
         """ Start a run at the given time. Raises on invalid operation. """
 
-        if self.run_file.exists():
-            raise IOError(f'File "{self.run_file.resolve()}" exists already! Could not create.')
+        if not force and self.run_file.exists():
+            raise IOError(
+                f'File "{self.run_file.resolve()}" exists already! Could not create.'
+            )
 
         with self.run_file.open(mode="w") as time_file:
             time_file.write(start_time.strftime(DATETIME_FORMAT))
@@ -72,12 +74,16 @@ class WorkDao(object):
         self.run_file.unlink()
 
     def add_protocol_entry(
-        self, start_time: dt.datetime, end_time: dt.datetime, category: str, message: str
+        self,
+        start_time: dt.datetime,
+        end_time: dt.datetime,
+        category: str,
+        message: str,
     ) -> None:
         """
-		Add the given elements to the end of the protocol file.
-		Checks validity of the info file and updates it after write.
-		"""
+        Add the given elements to the end of the protocol file.
+        Checks validity of the info file and updates it after write.
+        """
 
         if not start_time < end_time:
             raise ValueError("End time is not after start time!")
@@ -93,12 +99,14 @@ class WorkDao(object):
 
         protocol_day: ProtocolDay = self._load_protocol_date(their_date)
 
-        protocol_day.add(Record(
-            start=start_time,
-            end=end_time,
-            category=category,
-            message=message,
-        ))
+        protocol_day.add(
+            Record(
+                start=start_time,
+                end=end_time,
+                category=category,
+                message=message,
+            )
+        )
 
         # Update the edit time and checksum
         self.update_info_file()
@@ -113,10 +121,10 @@ class WorkDao(object):
 
     def get_start_time(self) -> Optional[dt.datetime]:
         """
-		Try to retrieve the start time from the run file.
+        Try to retrieve the start time from the run file.
 
-		Returns: None if no run is active.
-		"""
+        Returns: None if no run is active.
+        """
 
         if not self.run_file.exists():
             return None
@@ -166,15 +174,15 @@ class WorkDao(object):
         range: Optional[Tuple[dt.date, dt.date]] = None,
     ) -> List[Record]:
         """
-		Load stored entries (excluding a possible active run).
-		Entries are sorted and overlap-free.
+        Load stored entries (excluding a possible active run).
+        Entries are sorted and overlap-free.
 
         You may optionally define either one of the optional parameters (but not both):
 
         : date :  Load a date.
 
         : range : Load a range.
-		"""
+        """
 
         entries_container: Optional[ProtocolMeta] = None
 
@@ -206,11 +214,11 @@ class WorkDao(object):
 
     def ensure_protocol_integrity(self) -> None:
         """
-		Check all preconditions for valid file operations.
-		- Ensure a valid directory exists, otherwise create it.
-		- Check if a protocol exists and the corresponding info file matches it.
-		Raises if invalid directory structure or files are found.
-		"""
+        Check all preconditions for valid file operations.
+        - Ensure a valid directory exists, otherwise create it.
+        - Check if a protocol exists and the corresponding info file matches it.
+        Raises if invalid directory structure or files are found.
+        """
 
         protocol: Protocol = self._load_protocol()
         protocols_exist: bool = not protocol.empty
@@ -255,19 +263,23 @@ class WorkDao(object):
         # <MIGRATE-info-file> functionality. To be removed in v0.95!
         if re.fullmatch(
             r"work-time-protocol/protocol-v(\d{1,2})/last-edit:(\d{4}-\d{2}-\d{2}\s\d{2}:\d{2})/hash:([^\n]+)\n",
-            info_file_content
+            info_file_content,
         ):
-            raise IOError("Old info file version detected. Please run `work rehash` once to update, then try again.")
+            raise IOError(
+                "Old info file version detected. "
+                "Please run `work rehash` once to update, then try again."
+            )
 
         if not len(info_file_split) == 4 or not info_file_match:
             raise IOError(f"Invalid info file at {self.info_file.resolve()}")
 
         parsed_version: int = int(info_file_match.group(1))
-        parsed_edit_date: dt.datetime = dt.datetime.strptime(info_file_match.group(2), DATETIME_FORMAT)
+        parsed_edit_date: dt.datetime = dt.datetime.strptime(
+            info_file_match.group(2), DATETIME_FORMAT
+        )
         parsed_checksum: int = int(info_file_match.group(3))
 
         return parsed_version, parsed_edit_date, parsed_checksum
-
 
     def update_info_file(self) -> None:
         """ Update the info file with the current time and a new protocol checksum. """
