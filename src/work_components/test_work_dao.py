@@ -3,11 +3,12 @@
 
 import datetime as dt
 import pathlib
-from typing import List
+from typing import Callable, List
 
 import pytest
 
 from work_components.container import Record
+from work_components.test_helpers import get_datetime_HHMM
 from work_components.work_dao import WorkDao
 
 
@@ -64,8 +65,8 @@ def test_start_stop_cancel(tmp_work_dao: WorkDao):
     assert actual_entries == expected_entries
 
 
-def test_add_protocol_entry(tmp_work_dao: WorkDao):
-    """ Regression and functionality tests for add_protocol_entry() """
+def test_add_protocol_entry_raisers(tmp_work_dao: WorkDao):
+    """ Regression tests for error handling in add_protocol_entry() """
 
     # End time needs to be after start time
     with pytest.raises(ValueError):
@@ -85,12 +86,19 @@ def test_add_protocol_entry(tmp_work_dao: WorkDao):
             message="",
         )
 
-    # Any date is possible
-    tmp_work_dao.add_protocol_entry(
-        start_time=dt.datetime(2010, 11, 12, 12, 10),
-        end_time=dt.datetime(2010, 11, 12, 12, 50),
+    expected_entry: Record = Record(
+        start=dt.datetime(2010, 11, 12, 12, 10),
+        end=dt.datetime(2010, 11, 12, 12, 50),
         category="",
         message="",
+    )
+
+    # Any date is possible
+    tmp_work_dao.add_protocol_entry(
+        start_time=expected_entry.start,
+        end_time=expected_entry.end,
+        category=expected_entry.category,
+        message=expected_entry.message,
     )
 
     # Times may not overlap with an existing entry
@@ -99,9 +107,189 @@ def test_add_protocol_entry(tmp_work_dao: WorkDao):
         tmp_work_dao.add_protocol_entry(
             start_time=dt.datetime(2010, 11, 12, 12, 30),
             end_time=dt.datetime(2010, 11, 12, 13, 30),
-            category="",
-            message="",
+            category=expected_entry.category,
+            message=expected_entry.message,
         )
+
+    # No entry except for the one
+    assert [expected_entry] == tmp_work_dao.get_entries(
+        date=expected_entry.start.date()
+    )
+
+    # Force in overlapping entry (may not raise)
+    tmp_work_dao.add_protocol_entry(
+        start_time=dt.datetime(2010, 11, 12, 12, 30),
+        end_time=dt.datetime(2010, 11, 12, 13, 30),
+        category="other/category",
+        message="a message",
+        force=True,  # forced
+    )
+
+    # No further checks (covered in other test case)
+    assert 2 == len(tmp_work_dao.get_entries(date=expected_entry.start.date()))
+
+
+def test_add_protocol_entry(tmp_work_dao: WorkDao):
+    """ Regression tests for the functionality of add_protocol_entry() """
+
+    add_record: Callable[
+        [Record, bool], None
+    ] = lambda r, f: tmp_work_dao.add_protocol_entry(
+        start_time=r.start,
+        end_time=r.end,
+        category=r.category,
+        message=r.message,
+        force=f,
+    )
+
+    # 1: Classic merging and sorting
+    input_entries_happy: List[Record] = [
+        Record(start=get_datetime_HHMM("12:00"), end=get_datetime_HHMM("13:00")),
+        Record(start=get_datetime_HHMM("13:00"), end=get_datetime_HHMM("15:00")),
+        Record(
+            start=get_datetime_HHMM("16:00"),
+            end=get_datetime_HHMM("17:00"),
+            category="some/cat",
+        ),
+        Record(
+            start=get_datetime_HHMM("17:00"),
+            end=get_datetime_HHMM("17:02"),
+            category="some/cat",
+        ),
+        Record(
+            start=get_datetime_HHMM("15:12"),
+            end=get_datetime_HHMM("15:59"),
+            category="what is happening here?",
+            message="something/weird",
+        ),
+    ]
+
+    expected_entries_happy: List[Record] = [
+        Record(start=get_datetime_HHMM("12:00"), end=get_datetime_HHMM("15:00")),
+        Record(
+            start=get_datetime_HHMM("15:12"),
+            end=get_datetime_HHMM("15:59"),
+            category="what is happening here?",
+            message="something/weird",
+        ),
+        Record(
+            start=get_datetime_HHMM("16:00"),
+            end=get_datetime_HHMM("17:02"),
+            category="some/cat",
+        ),
+    ]
+
+    for entry in input_entries_happy:
+        add_record(entry, False)
+
+    # Ensures order and contents are equal
+    assert expected_entries_happy == tmp_work_dao.get_entries()
+
+    # 2: Forcing / overwriting / cutting
+
+    force_over_all: Record = Record(
+        start=get_datetime_HHMM("12:00"),
+        end=get_datetime_HHMM("18:00"),
+        category="forced_over",
+        message="entry",
+    )
+
+    add_record(force_over_all, True)
+
+    # Only one remaining (all overwritten)
+    assert [force_over_all] == tmp_work_dao.get_entries()
+
+    split: Record = Record(
+        start=get_datetime_HHMM("14:33"),
+        end=get_datetime_HHMM("14:44"),
+        category="splitter",
+        message="cut you up",
+    )
+
+    add_record(split, True)
+
+    # Split up in the middle
+    assert [
+        Record(
+            start=force_over_all.start,
+            end=split.start,
+            category=force_over_all.category,
+            message=force_over_all.message,
+        ),
+        split,
+        Record(
+            start=split.end,
+            end=force_over_all.end,
+            category=force_over_all.category,
+            message=force_over_all.message,
+        ),
+    ] == tmp_work_dao.get_entries()
+
+    cut_in_from_right: Record = Record(
+        start=get_datetime_HHMM("17:57"),
+        end=get_datetime_HHMM("18:08"),
+        category="cutter",
+        message="from the right!",
+    )
+
+    cut_in_from_left: Record = Record(
+        start=get_datetime_HHMM("11:01"),
+        end=get_datetime_HHMM("12:02"),
+        category="cutter",
+        message="from the left!",
+    )
+
+    for entry in [cut_in_from_right, cut_in_from_left]:
+        add_record(entry, True)
+
+    # Cut from left and right
+    assert [
+        cut_in_from_left,
+        Record(
+            start=cut_in_from_left.end,
+            end=split.start,
+            category=force_over_all.category,
+            message=force_over_all.message,
+        ),
+        split,
+        Record(
+            start=split.end,
+            end=cut_in_from_right.start,
+            category=force_over_all.category,
+            message=force_over_all.message,
+        ),
+        cut_in_from_right,
+    ] == tmp_work_dao.get_entries()
+
+    cut_subsume_and_merge: Record = Record(
+        start=get_datetime_HHMM("12:02"),
+        end=get_datetime_HHMM("17:30"),
+        category="cutter",
+        message="from the left!",
+    )
+
+    add_record(cut_subsume_and_merge, True)
+
+    # Cut, subsume, merge
+    assert [
+        # cut_in_from_left is merged
+        # anonymous cut up record #1 is subsumed
+        # split is subsumed
+        Record(
+            start=cut_in_from_left.start,
+            end=cut_subsume_and_merge.end,
+            category=cut_subsume_and_merge.category,
+            message=cut_subsume_and_merge.message,
+        ),
+        # anonymous cut up record #2 is cut again :)
+        Record(
+            start=cut_subsume_and_merge.end,
+            end=cut_in_from_right.start,
+            category=force_over_all.category,
+            message=force_over_all.message,
+        ),
+        cut_in_from_right,
+    ] == tmp_work_dao.get_entries()
 
 
 def test_get_start_time(tmp_work_dao: WorkDao):

@@ -3,11 +3,11 @@
 """ The work time log app tracks working hours in an interaction model similar to git. """
 
 import csv
-from dataclasses import dataclass
 import datetime as dt
 import os
 import sys
-from typing import Callable, Dict, List, Optional, Tuple
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from work_components import consts, dt_parse, util
 from work_components.arguments import (
@@ -19,14 +19,15 @@ from work_components.arguments import (
     Arguments,
 )
 from work_components.consts import DIRECTORY, DIRECTORY_DEBUG
-from work_components.container import ProtocolMeta, Record
+from work_components.container import ProtocolMeta, Record, sort_and_merge
 from work_components.rc_dao import RC
 from work_components.recess_dao import RecessDao
+from work_components.util import Color, PrinTable
 from work_components.work_dao import WorkDao
 
 assert sys.version_info >= (3, 8)
 
-VERSION: str = "0.97.0"
+VERSION: str = "0.98.0"
 
 # Formats
 TIME_FORMAT = "%H:%M"
@@ -297,7 +298,9 @@ class Work(object):
         """
 
         if not force and self.dao.run_active():
-            raise InvalidOperationWarning.cant("start work", "a run is still active")
+            raise InvalidOperationWarning.cant(
+                "start work", "a run is still active (add --force to override)"
+            )
 
         self.ensure_valid_start_time(start_time=start_time)
 
@@ -353,7 +356,10 @@ class Work(object):
         start_time, end_time = self.get_time_from_and_to(args, baseline_date)
 
         self._can_i_add_this(
-            start_time=start_time, end_time=end_time, operation="add entry"
+            start_time=start_time,
+            end_time=end_time,
+            operation="add entry",
+            force=args.force,
         )
 
         if end_time == start_time:
@@ -366,6 +372,7 @@ class Work(object):
                 end_time=end_time,
                 category=args.category,
                 message=args.message,
+                force=args.force,
             )
 
         # Expectation: Start and end lie on the same day
@@ -378,7 +385,11 @@ class Work(object):
         )
 
     def _can_i_add_this(
-        self, start_time: dt.datetime, end_time: dt.datetime, operation: str
+        self,
+        start_time: dt.datetime,
+        end_time: dt.datetime,
+        operation: str,
+        force: bool = False,
     ) -> None:
         """ Shared checks for valid start and end time of a run. Raises InvalidOperationWarning if not. """
 
@@ -396,9 +407,10 @@ class Work(object):
                 f"requested end time is before the start time {self._readable_dt(start_time)}",
             )
 
-        if self.dao.has_entry(start_time=start_time, end_time=end_time):
+        if not force and self.dao.has_entry(start_time=start_time, end_time=end_time):
             raise InvalidOperationWarning.cant(
-                operation, "an existing record overlaps with the specified time"
+                operation,
+                "an existing record overlaps with the specified time (add --force to override)",
             )
 
     # switch #
@@ -504,7 +516,7 @@ class Work(object):
 
         if not args.force and self.dao.run_active():
             raise InvalidOperationWarning.cant(
-                "resume run", "a run is currently active"
+                "resume run", "a run is currently active (add --force to override)"
             )
 
         protocol: ProtocolMeta = self.dao.get_container(dt.date.today())
@@ -624,12 +636,17 @@ class Work(object):
         minutes_logged, minutes_active_run = self._total_minutes_worked_today()
         new_section = lambda: "\n> "
 
-        output: str = "{} on record, {} active run".format(
+        header: str = "{} on record, {} active run".format(
             self._timedelta_str(minutes_logged),
             self._timedelta_str(minutes_active_run),
         )
 
+        balance_message = self._get_day_balance_msg(minutes_logged + minutes_active_run)
+        header += f" | {balance_message}"
+
         ## Optional modes
+
+        optional_output: str = ""
 
         start_time: Optional[dt.datetime] = self.dao.get_start_time()
 
@@ -641,7 +658,22 @@ class Work(object):
             rounding_mode=dt_parse.RoundingMode.DOWN,
         )
 
-        # worked_towork_split | By default, we base on the prospective start time.
+        start_argument: bool = args.h_start is not None
+        if start_argument:
+            # Time calculation incorporates minutes worked in the active run so far.
+            # Therefore, we can't override the active run start time.
+            if start_time is not None:
+                raise InvalidOperationWarning(
+                    "Flag --start may only be used if no run is active",
+                )
+            prospective_start = dt_parse.resolve_time_argument(
+                args.h_start,
+                baseline_date=dt.date.today(),
+                rounding_mode=dt_parse.RoundingMode.NONE,
+            )
+
+        # worked_towork_split | The time where the worked_minutes end.
+        #                       By default, we base on the prospective start time.
         #                       If a run was started in the past, worked_minutes
         #                       includes the minutes up to now, so we have to remove
         #                       those by basing on _dt_now_stripped().
@@ -649,12 +681,20 @@ class Work(object):
         if start_time is not None and start_time < dt.datetime.now():
             worked_towork_split = self._dt_now_stripped()
 
+        # If requested by the user, an extra pause is added to the calculation.
+        extra_pause_minutes: float = 0.0
+        if args.h_pause:
+            pause_hours, pause_minutes = dt_parse.parse_time_period_str(args.h_pause)
+            extra_pause_minutes = pause_minutes + 60 * pause_hours
+
         hours_data: Work.HoursData = Work.HoursData(
-            start_time=start_time,
             minutes_logged=minutes_logged,
             minutes_active_run=minutes_active_run,
             prospective_start=prospective_start,
+            run_active=start_time is not None,
+            start_argument=start_argument,
             worked_towork_split=worked_towork_split,
+            extra_pause_minutes=extra_pause_minutes,
         )
 
         if args.h_until:
@@ -671,42 +711,48 @@ class Work(object):
                     f"(prospective) start time {self._readable_dt(prospective_start)}."
                 )
 
-            output += new_section()
-            output += self._get_hours_worked_until_msg(
+            optional_output += new_section()
+            optional_output += self._get_hours_worked_until_msg(
                 target_time=target, hours_data=hours_data
             )
 
         # Only continue if args.h_target is set and not 0
         if args.h_target:
-            time: dt.time = dt_parse.parse_time_str(args.h_target)
+            target_hours, target_minutes = dt_parse.parse_time_period_str(args.h_target)
 
-            output += new_section()
-            output += self._get_target_end_time_msg(
-                target_hours=time.hour,
-                target_minutes=time.minute,
+            optional_output += new_section()
+            optional_output += self._get_target_end_time_msg(
+                target_hours=target_hours,
+                target_minutes=target_minutes,
                 hours_data=hours_data,
             )
 
         # Calculate the remaining hours for a full workday (respecting the week balance)
         if args.h_workday:
-            output += new_section()
-            output += self._get_workday_end_time_msg(hours_data=hours_data)
+            optional_output += new_section()
+            optional_output += self._get_workday_end_time_msg(hours_data=hours_data)
 
-        if args.h_balance:
-            output += new_section()
-            output += self._get_day_balance_msg(hours_data=hours_data)
+        # If any of the above routines have added to the output, we need a note.
+        note_str: str = ""
+        if optional_output:
+            assumption_str: str = self._build_hours_assumption_str(
+                hours_data=hours_data
+            )
+            note_str = "\n\n{}:".format(assumption_str) if assumption_str else ""
 
-        print(output)
+        print(f"{header}{note_str}{optional_output}")
 
     @dataclass
     class HoursData:
         """ Storage container for data used in hours sub-functions. """
 
-        start_time: Optional[dt.datetime]
         minutes_logged: float
         minutes_active_run: float
         prospective_start: dt.datetime
+        run_active: bool
+        start_argument: bool
         worked_towork_split: dt.datetime
+        extra_pause_minutes: float
 
         @property
         def total_minutes_worked(self) -> float:
@@ -721,27 +767,20 @@ class Work(object):
         ) / dt.timedelta(minutes=1)
         total_minutes: float = hours_data.total_minutes_worked + minutes_from_now
 
-        target_strf: str = target_time.strftime(TIME_FORMAT)
-        minutes_strf: str = self._timedelta_str(minutes=total_minutes)
+        if hours_data.extra_pause_minutes > 0:
+            total_minutes -= hours_data.extra_pause_minutes
 
-        if hours_data.start_time is None:
-            return (
-                f"You will have worked {minutes_strf} at target time {target_strf} if "
-                f"you start now ({hours_data.prospective_start.strftime('%H:%M')})"
-            )
-
-        return f"You will have worked {minutes_strf} at target time {target_strf}."
+        return (
+            f"You will have worked {self._timedelta_str(minutes=total_minutes)} "
+            f"at target time {target_time.strftime(TIME_FORMAT)}."
+        )
 
     def _get_target_end_time_msg(self, target_hours, target_minutes, hours_data):
-        # type: (float, float, Work.HoursData) -> str
+        # type: (int, int, Work.HoursData) -> str
         """ Compute and stringify the status towards a given time target. """
 
         target_time: str = f"{target_hours}:{target_minutes:0>2}"
-        target_minutes += target_hours * 60.0
-
-        # Remove ".0" for full hours
-        if int(target_hours) == target_hours:
-            target_hours = int(target_hours)
+        target_minutes += target_hours * 60
 
         return self._get_end_time_msg(
             target_minutes=target_minutes,
@@ -784,7 +823,7 @@ class Work(object):
         # type: (float, Work.HoursData, str, str) -> str
         """
         Compute the end time for a day of the specified hours.
-        Returns: None if target is achieved.
+        Returns: Compiled message for printing.
         """
 
         # If the expected hours were already reached before this run, we can immediately return.
@@ -792,6 +831,9 @@ class Work(object):
             return completed_msg
 
         delta_minutes: float = target_minutes - hours_data.total_minutes_worked
+
+        if hours_data.extra_pause_minutes > 0:
+            delta_minutes += hours_data.extra_pause_minutes
 
         # If a run was started in the past, worked_minutes includes the minutes up to now,
         # so we have to calculate the end from _dt_now_stripped().
@@ -808,30 +850,23 @@ class Work(object):
 
         # End time not yet reached
 
-        message: str
-        if not self.dao.run_active():
-            message = f"Start now ({hours_data.prospective_start.strftime('%H:%M')}) and work "
-        else:
-            message = "Work "
-        message += f"until {prospective_end.strftime(TIME_FORMAT)} "
-
-        # Explainer, such as "for a 7 hour day"
-        message += target_explainer.strip()
-        message += "."
+        message: str = (
+            f"Work until {prospective_end.strftime(TIME_FORMAT)} "
+            f"{target_explainer.strip()}."  # explainer, such as "for a 7 hour day"
+        )
 
         return message
 
-    def _get_day_balance_msg(self, hours_data):
-        # type: (Work.HoursData) -> str
+    def _get_day_balance_msg(self, total_minutes_worked: float) -> str:
         """Compute and stringify the week balance including the current workday,
         taking into account all worked hours."""
 
         minutes_to_work: float = self._minutes_per_day(
             day=dt.date.today()
         ) + self._minute_balance_up_to(day=dt.date.today())
-        remaining_minutes: float = minutes_to_work - hours_data.total_minutes_worked
+        remaining_minutes: float = minutes_to_work - total_minutes_worked
 
-        message = "Current balance: "
+        message: str = "Balance: "
         timedelta_str: str = self._timedelta_str(abs(remaining_minutes))
 
         if remaining_minutes < 0:
@@ -841,9 +876,32 @@ class Work(object):
         else:
             message += "+/- 0"
 
-        message += f" ({self._timedelta_str(minutes_to_work)} total)"
+        return f"{message} ({self._timedelta_str(minutes_to_work)} to work today)"
 
-        return message
+    def _build_hours_assumption_str(self, hours_data):
+        # type: (Work.HoursData) -> str
+        """ Build a string describing assumptions used in the calculation. """
+
+        note_str: str = ""
+
+        start_time_strf: str = hours_data.prospective_start.strftime("%H:%M")
+        if hours_data.start_argument:
+            note_str += f"you start at {start_time_strf}"
+        elif not hours_data.run_active:
+            note_str += f"you start now ({start_time_strf})"
+
+        if hours_data.extra_pause_minutes > 0:
+            if len(note_str) > 0:
+                note_str += " and"
+            else:
+                note_str += "you"
+            pause_str: str = self._timedelta_str(hours_data.extra_pause_minutes)
+            note_str += f" take {pause_str} of breaks"
+
+        if len(note_str) > 0:
+            note_str = f"Assuming {note_str}"
+
+        return note_str
 
     # list #
 
@@ -883,6 +941,7 @@ class Work(object):
             include_active_date = active_start.date()
 
         output: List[str] = []
+        total_includes_active_run: bool = False
 
         total_number_of_records: int = 0
         total_minutes_worked: float = 0.0
@@ -908,6 +967,11 @@ class Work(object):
             output.extend(output_lines)
             output.append("")
             total_minutes_worked += self._minutes_logged_on(day)
+
+            # If we want to include the active run and it is today, add those minutes.
+            if active_start_to_include is not None:
+                total_minutes_worked += self._minutes_active_run()
+                total_includes_active_run = True
 
         # Add info if no result (when omitting empty records)
         if not output:
@@ -935,8 +999,9 @@ class Work(object):
         elif len(days) > 1:
             output.append(
                 Color.bold(
-                    "Total: {} records, {} worked".format(
+                    "Total: {} records{}, {} worked".format(
                         total_number_of_records,
+                        " (+ active run)" if total_includes_active_run else "",
                         self._timedelta_str(total_minutes_worked),
                     )
                 )
@@ -973,12 +1038,22 @@ class Work(object):
         # Add the year to the printout if it's not the current year
         date_fmt: str = "%d.%m." if day.year == dt.date.today().year else "%d.%m.%Y"
 
+        # Merge entries for only_time
+        record_count: int = len(records)
+        if only_time:
+            for i in range(len(records)):
+                records[i] = Record(start=records[i].start, end=records[i].end)
+            records = sort_and_merge(entries=records, output=False)
+
         result: List[str] = []
         result.append(
-            "{: <3}, {}: {} records{}".format(
+            "{: <3}, {}: {} records{}{}".format(
                 day.strftime("%a"),
                 day.strftime(date_fmt),
-                len(records),
+                record_count,
+                f" (merged to {len(records)})"
+                if only_time and len(records) != record_count
+                else "",
                 " (+ active run)" if active_start_to_include is not None else "",
             )
         )
@@ -994,7 +1069,7 @@ class Work(object):
 
         total_minutes: float = 0.0
         total_break_minutes: float = 0.0
-        prin_table: util.PrinTable = util.PrinTable()
+        prin_table: PrinTable = PrinTable()
 
         for i, record in enumerate(records):
             minutes: float = record.get_minutes()
@@ -1004,13 +1079,6 @@ class Work(object):
                 f" | {self._timedelta_str(minutes)}",
             ]
 
-            # Add break info after all but the last entry
-            if print_breaks:
-                break_str, break_length = self._break_str(records, i)
-                if break_length > 0:
-                    total_break_minutes += break_length
-                    row.append(Color.color(break_str, Color.GRAY))
-
             # Add optional attributes
             if not only_time:
                 category: str = f"  ({record.category})" if record.category else " "
@@ -1019,18 +1087,24 @@ class Work(object):
 
             prin_table.add_row(row)
 
+            # Add break info after all but the last entry
+            if print_breaks:
+                break_str, break_length = self._break_str(records, i)
+                total_break_minutes += break_length
+                if break_length > 0:
+                    prin_table.add_row(["", Color.color(break_str, Color.GRAY)])
+
+        # Replace time of active run with start time only, colored in blue.
         if active_start_to_include is not None:
-            # Note: If we were to just add a row to the table, the first column would
-            # be too wide (the color codes are not handled correctly by PrinTable).
-            # If we fix the color code handling, we can change this.
-            active_run_row: str = f"{active_start_to_include.strftime(TIME_FORMAT)} ~"
-            prin_table.rows[-1][0] = "{}{}".format(
-                Color.color(active_run_row, Color.BLUE),
-                " " * (13 - len(active_run_row)),
+            active_run_row: List[str] = prin_table.rows.pop()
+            active_run_time_str: str = (
+                f"{active_start_to_include.strftime(TIME_FORMAT)} ~"
             )
+            active_run_row[0] = Color.color(active_run_time_str, Color.BLUE)
+            prin_table.add_row(active_run_row)
 
         for row in prin_table.printable():
-            result.append("".join(row).strip())
+            result.append("".join(row).rstrip())
 
         if len(records) > 0:
             result[0] = Color.bold(result[0])
@@ -1050,7 +1124,10 @@ class Work(object):
 
         break_to_next = Record(start=records[i].end, end=records[i + 1].start)
         break_length: float = break_to_next.get_minutes()
-        return f"  ~ {self._timedelta_str(break_length)} break", break_length
+
+        if break_length == 0:
+            return "", 0
+        return f" ~ {self._timedelta_str(break_length)} break", break_length
 
     # day #
 
@@ -1094,9 +1171,10 @@ class Work(object):
         protocol, selected_records = selection
 
         edited: int = 0
+        modification_buffer: List[Tuple[Record, Record]] = []
 
         for record in selected_records:
-            print(f"Selected record: {record.strf(TIME_FORMAT)}\n")
+            print(f"\n > Selected record: {record.strf(TIME_FORMAT)}\n")
 
             new_start: dt.datetime = self._new_time_or_not(
                 time_name="start", old_val=record.start
@@ -1104,11 +1182,11 @@ class Work(object):
             new_end: dt.datetime = self._new_time_or_not(
                 time_name="end", old_val=record.end
             )
-            new_category: str = (
-                input(f"New category? ({record.category}) ").strip() or record.category
+            new_category: str = self._new_text_field_or_not(
+                field_name="category", old_val=record.category
             )
-            new_message: str = (
-                input(f"New message? ({record.message}) ").strip() or record.message
+            new_message: str = self._new_text_field_or_not(
+                field_name="message", old_val=record.message
             )
             new_record: Record = Record(
                 start=new_start, end=new_end, category=new_category, message=new_message
@@ -1123,12 +1201,17 @@ class Work(object):
                     record.strf(TIME_FORMAT), new_record.strf(TIME_FORMAT)
                 )
             )
-            if user_choice.lower() == "y":
-                protocol.replace(record=record, new_record=new_record)
+            # By using in, we ensure that no input is also True. "" in "y" == True
+            if user_choice.lower() in "y":
+                modification_buffer.append((record, new_record))
                 edited += 1
                 print("Done")
             else:
                 print("Skipped")
+
+        # This still does not consider the case of a merge affecting an entry still to come
+        for record, new_record in modification_buffer:
+            protocol.replace(record=record, new_record=new_record)
 
         self._end_manipulation_mode(num_edited=edited, verb="edited")
 
@@ -1148,6 +1231,20 @@ class Work(object):
         except ValueError as e:
             print(f"{Color.color('Parse error', Color.RED)}: {str(e)}")
             return self._new_time_or_not(time_name, old_val)
+
+    def _new_text_field_or_not(self, field_name: str, old_val: str) -> str:
+        """ User interaction: Ask for a new text field, field removal, or no change. """
+
+        user_choice: str = input(
+            f'New {field_name} or remove ["-"]? ({old_val}) '
+        ).strip()
+
+        if user_choice == "":
+            return old_val
+        elif user_choice == "-":
+            return ""
+
+        return user_choice
 
     def remove(self, args) -> None:
         """ Remove protocol entries. """
@@ -1191,19 +1288,38 @@ class Work(object):
             print(f"[{i}] {record.strf(TIME_FORMAT)}")
         print()
 
-        user_choice: str = ""
-        while user_choice not in ["all"] + [str(i) for i in all_indices]:
-            user_choice = input(
-                f'Which element? Enter an index [{0}..{len(records) - 1}] or "all": '
+        print(
+            f"Enter nothing to cancel, or\n"
+            f"Enter one or more indices [{0}..{len(records) - 1}] separated by a space, or\n"
+            f'Enter "all" to {verb} all entries.\n'
+        )
+        selected_indices: Set[int] = set()
+        while 0 == len(selected_indices):
+            user_choice: str = input(f"Which entries? > ")
+            if user_choice == "":
+                return None
+
+            selected_indices = self._get_index_selection(
+                user_choice=user_choice, valid_indices=all_indices
             )
 
-        selected_indices: List[int] = []
-        if user_choice == "all":
-            selected_indices = all_indices
-        else:
-            selected_indices = [int(user_choice)]
-
         return protocol, [zipped_records[i] for i in selected_indices]
+
+    def _get_index_selection(
+        self, user_choice: str, valid_indices: List[int]
+    ) -> Set[int]:
+        """ Match a user input to the chosen indices. Allows 1-many indices or "all". """
+        if user_choice == "all":
+            return set(valid_indices)
+        try:
+            selection: Set[int] = {int(u) for u in user_choice.split(" ") if len(u) > 0}
+        except ValueError:
+            print(" Not a number!")
+            return set()
+        if selection.difference(valid_indices):
+            print(" Invalid index chosen!")
+            return set()
+        return selection
 
     def _end_manipulation_mode(self, num_edited: int, verb: str) -> None:
         """ Print result message, update checksum. """
@@ -1592,31 +1708,6 @@ class Work(object):
 
 
 ### Other classes ###
-
-
-class Color(object):
-    """ See https://en.wikipedia.org/wiki/ANSI_escape_code#8-bit """
-
-    BLUE = 27
-    GRAY = 242
-    GREEN = 34
-    ORANGE = 202
-    RED = 9
-
-    @staticmethod
-    def color(text: str, clr_code: int, bg: bool = False) -> str:
-        fg_bg_code = "38" if not bg else "48"
-        return Color._format(
-            text=text, format_code="{};5;{}".format(fg_bg_code, clr_code)
-        )
-
-    @staticmethod
-    def bold(text: str) -> str:
-        return Color._format(text=text, format_code="1")
-
-    @staticmethod
-    def _format(text: str, format_code: str) -> str:
-        return "\x1b[{}m{}\x1b[0m".format(format_code, text)
 
 
 class InvalidOperationWarning(Warning):

@@ -2,13 +2,147 @@
 """ Unit tests for container.py """
 
 import datetime as dt
+import itertools
 import os.path
+import pathlib
 from typing import List, Optional, Tuple
 
 import pytest
 
 import work_components.container as container
-from work_components.container import ProtocolMeta, Record
+from work_components.container import ProtocolDay, ProtocolMeta, Record
+
+
+def test_overlaps_False():
+    """ Tests for Record().overlaps() in case it's False. """
+
+    # False 1) Apart from each other
+    records_apart: List[Record] = [
+        Record(dt_today(8, 0), dt_today(9, 0)),
+        Record(dt_today(10, 0), dt_today(12, 0)),
+        Record(dt_today(14, 0), dt_today(15, 30)),
+        Record(dt_today(15, 45), dt_today(16, 14)),
+        Record(dt_today(16, 59), dt_today(17, 0)),
+    ]
+
+    for left, right in itertools.combinations(records_apart, 2):
+        assert False == left.overlaps(right) == right.overlaps(left)
+
+    # False 2) Touching
+    records_touching: List[Record] = [
+        Record(dt_today(8, 0), dt_today(9, 0)),
+        Record(dt_today(9, 0), dt_today(10, 0)),
+        Record(dt_today(10, 0), dt_today(12, 0)),
+        Record(dt_today(12, 0), dt_today(13, 1)),
+    ]
+
+    for i in range(len(records_touching) - 1):
+        left = records_touching[i]
+        right = records_touching[i + 1]
+        assert False == left.overlaps(right) == right.overlaps(left)
+
+    # False 3) Different days
+    records_different_days: List[Tuple[Record, Record]] = [
+        (
+            Record(dt.datetime(2021, 9, 7, 8, 0), dt.datetime(2021, 9, 7, 9, 0)),
+            Record(dt.datetime(2021, 9, 8, 8, 0), dt.datetime(2021, 9, 8, 9, 0)),
+        ),
+        (
+            Record(dt.datetime(2021, 9, 1, 9, 0), dt.datetime(2021, 9, 1, 10, 0)),
+            Record(dt.datetime(2022, 9, 1, 9, 0), dt.datetime(2022, 9, 1, 10, 0)),
+        ),
+        (
+            Record(dt.datetime(2021, 1, 1, 4, 0), dt.datetime(2021, 1, 1, 5, 0)),
+            Record(dt.datetime(2022, 2, 1, 4, 0), dt.datetime(2022, 2, 1, 5, 0)),
+        ),
+    ]
+
+    for left, right in records_different_days:
+        assert False == left.overlaps(right) == right.overlaps(left)
+
+
+def test_overlaps_True():
+    """ Tests for Record().overlaps() in case it's True. """
+
+    # True 1) Overlaps self
+    record: Record = Record(dt_today(8, 0), dt_today(8, 1))
+    assert record.overlaps(record)
+
+    # True 2) Overlap from just one side
+    record_to_overlap: Record = Record(dt_today(12, 0), dt_today(14, 0))
+    records_overlap: List[Record] = [
+        Record(dt_today(12, 0), dt_today(12, 1)),
+        Record(dt_today(13, 59), dt_today(14, 0)),
+        Record(dt_today(10, 0), dt_today(12, 15)),
+        Record(dt_today(13, 30), dt_today(20, 0)),
+        Record(dt_today(0, 0), dt_today(13, 59)),
+        Record(dt_today(12, 15), dt_today(23, 59)),
+    ]
+
+    for other in records_overlap:
+        assert record_to_overlap.overlaps(other) and other.overlaps(record_to_overlap)
+
+    # True 3) Full overlap (subsumption)
+    record_to_subsume: Record = Record(dt_today(12, 0), dt_today(14, 0))
+    records_subsume: List[Record] = [
+        Record(dt_today(11, 59), dt_today(14, 0)),
+        Record(dt_today(11, 59), dt_today(14, 1)),
+        Record(dt_today(12, 0), dt_today(14, 1)),
+        Record(dt_today(11, 0), dt_today(15, 0)),
+    ]
+
+    for other in records_subsume:
+        assert record_to_subsume.overlaps(other) and other.overlaps(record_to_subsume)
+
+
+def test_touches_False():
+    """ Tests for Record().touches() in case it's False. """
+
+    # False 1) Apart
+    records_apart: List[Record] = [
+        Record(dt_today(8, 0), dt_today(9, 0)),
+        Record(dt_today(10, 0), dt_today(12, 0)),
+        Record(dt_today(14, 0), dt_today(15, 30)),
+        Record(dt_today(15, 45), dt_today(16, 14)),
+        Record(dt_today(16, 59), dt_today(17, 0)),
+    ]
+
+    for left, right in itertools.combinations(records_apart, 2):
+        assert False == left.touches(right) == right.touches(left)
+
+    # False 2) Overlaps
+    record_to_overlap: Record = Record(dt_today(12, 0), dt_today(14, 0))
+    records_overlap: List[Record] = [
+        Record(dt_today(10, 0), dt_today(12, 15)),
+        Record(dt_today(13, 30), dt_today(20, 0)),
+        Record(dt_today(0, 0), dt_today(13, 59)),
+        Record(dt_today(12, 15), dt_today(23, 59)),
+    ]
+
+    for other in records_overlap:
+        assert (
+            False
+            == record_to_overlap.touches(other)
+            == other.touches(record_to_overlap)
+        )
+
+
+def test_touches_True():
+    """ Tests for Record().touches() in case it's True. """
+    records_touching: List[Record] = [
+        Record(dt_today(8, 0), dt_today(9, 0)),
+        Record(dt_today(9, 0), dt_today(10, 0)),
+        Record(dt_today(10, 0), dt_today(12, 0)),
+        Record(dt_today(12, 0), dt_today(13, 1)),
+        Record(dt_today(13, 1), dt_today(13, 2)),
+        Record(dt_today(13, 2), dt_today(13, 59)),
+        Record(dt_today(13, 59), dt_today(14, 0)),
+    ]
+
+    for i in range(len(records_touching) - 1):
+        left = records_touching[i]
+        right = records_touching[i + 1]
+        assert left.touches(right) and right.touches(left)
 
 
 # fmt: off
@@ -293,5 +427,242 @@ def test_sort_and_merge_exception():
             container.sort_and_merge(entries=input_list)
 
 
-def dt_today(hour:int, minute:int) -> dt.datetime:
+def dt_today(hour: int, minute: int) -> dt.datetime:
     return dt.datetime.now().replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+# fmt: on
+# Following: Tests for file parsing functionality
+
+
+def test_file_parsing_valid(tmp_path: pathlib.Path):
+    """ Regression tests for exemplary valid file contents. """
+
+    valid_file_1: List[str] = [
+        "2021-08-30 10:00,2021-08-30 11:00,,\n",
+        "2021-08-30 11:00,2021-08-30 11:30,something,\n",
+        "2021-08-30 11:30,2021-08-30 12:00,,other\n",
+        "2021-08-30 13:00,2021-08-30 14:00,this,or the other\n",
+        '2021-08-30 14:00,2021-08-30 19:09,,"So "" fascinating"\n',
+    ]
+    vday1: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path, date=dt.date(2021, 8, 30), contents=valid_file_1
+    )
+
+    # Newline is not required
+    vday2: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path,
+        date=dt.date(2001, 9, 11),
+        contents=["2001-09-11 09:30,2001-09-11 11:00,,"],
+    )
+
+    for vday in [vday1, vday2]:
+        # On iteration, the file is parsed and its content verified by ProtocolDay.
+        # Here, we ensure that no error is raised.
+        list(vday.entries)
+
+
+def test_file_parsing_valid_detailed(tmp_path: pathlib.Path):
+    """ Verify that the file parsing does not ignore or wrongly parse special cases. """
+
+    # Entries do not need to be sorted
+    vday_unsorted: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path,
+        date=dt.date(2021, 8, 31),
+        contents=[
+            "2021-08-31 11:00,2021-08-31 11:30,something,\n",
+            "2021-08-31 10:00,2021-08-31 11:00,,\n",  # unsorted
+            "2021-08-31 11:30,2021-08-31 12:00,,other\n",
+            '2021-08-31 14:00,2021-08-31 19:09,,"So "" fascinating"\n',  # unsorted
+            "2021-08-31 13:00,2021-08-31 14:00,this,or the other\n",
+        ],
+    )
+    assert 5 == len(vday_unsorted.entries)
+
+    # Various newline variants
+    vday_newlines: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path,
+        date=dt.date(2001, 9, 12),
+        contents=[
+            "2001-09-12 09:30,2001-09-12 11:00,,\n",
+            "2001-09-12 11:01,2001-09-12 11:02,yep,abc\tdef\r\n",
+            "2001-09-12 12:00,2001-09-12 13:00,,\n",
+            "2001-09-12 13:00,2001-09-12 13:01,rn,\r\n",
+        ],
+    )
+    vday_newlines_entries = vday_newlines.entries
+    assert 4 == len(vday_newlines_entries)
+    assert (
+        vday_newlines_entries[-1].category == "rn"
+        and vday_newlines_entries[-1].message == ""
+    )
+
+
+def test_file_parsing_empty_files(tmp_path: pathlib.Path):
+    """ Ensure raising on empty files. """
+
+    iday_empty_0: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path, date=dt.date(2019, 1, 2), contents=[]
+    )
+    iday_empty_1: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path, date=dt.date(2019, 1, 3), contents=[""]
+    )
+    empty_files: List[ProtocolDay] = [iday_empty_0, iday_empty_1]
+    for empty_day in empty_files:
+        with pytest.raises(IOError, match="[Ee]mpty protocol file"):
+            list(empty_day.entries)
+
+
+def test_file_parsing_invalid_start_after_end(tmp_path: pathlib.Path):
+    """ Ensure raising on files where a record start lies after the end. """
+
+    invalid_sae_0: List[str] = [
+        "2022-10-14 11:00,2022-10-14 10:00,,\n",  # start after end
+    ]
+    iday_s_after_e_0: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path, date=dt.date(2022, 10, 14), contents=invalid_sae_0
+    )
+    invalid_sae_1: List[str] = [
+        "2022-10-15 10:00,2022-10-15 11:00,,\n",
+        "2022-10-15 11:00,2022-10-15 11:30,something,\n",
+        "2022-10-15 11:30,2022-10-15 12:00,,other\n",
+        "2022-10-15 13:00,2022-10-15 14:00,this,or the other\n",
+        '2022-10-15 19:10,2022-10-15 19:09,,"So "" fascinating"\n',  # start after end
+    ]
+    iday_s_after_e_1: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path, date=dt.date(2022, 10, 15), contents=invalid_sae_1
+    )
+    for s_after_e_day in [iday_s_after_e_0, iday_s_after_e_1]:
+        with pytest.raises(
+            ValueError,
+            match="Record start has to lie before its end",
+        ):
+            list(s_after_e_day.entries)
+
+
+def test_file_parsing_invalid_dates(tmp_path: pathlib.Path):
+    """ Ensure raising on files where a date is invalid. """
+
+    invalid_date_0: List[str] = [
+        "2000-01-01 09:30,2000-01-01 11:00,could it be?,\n",
+        "2000-01-01 15:15,2000-01-01 15:17,could it be?,\n",
+        "2000-01-02 19:10,2000-01-02 19:59,,or the other\n",  # date does not match path
+        "2000-01-01 23:30,2000-01-01 23:45,this,or the other\n",
+    ]
+    iday_date_0: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path, date=dt.date(2000, 1, 1), contents=invalid_date_0
+    )
+    invalid_date_1: List[str] = [
+        "2000-01-02 09:30,2000-01-03 11:00,could it be?,\n",  # start and end date differ
+    ]
+    iday_date_1: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path, date=dt.date(2000, 1, 2), contents=invalid_date_1
+    )
+    invalid_date_2: List[str] = [
+        "2000-01-04 09:30,2000-01-04 11:00,could it be?,\n",
+        "2000-01-02 15:15,2000-01-02 15:17,could it be?,\n",  # both dates do not match path
+        "2000-01-04 19:10,2000-01-04 19:59,,or the other\n",
+    ]
+    iday_date_2: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path, date=dt.date(2000, 1, 4), contents=invalid_date_2
+    )
+    for inv_date_day in [iday_date_0, iday_date_1, iday_date_2]:
+        with pytest.raises(
+            IOError,
+            match="date",
+        ):
+            list(inv_date_day.entries)
+
+
+def test_file_parsing_corrupt_file(tmp_path: pathlib.Path):
+    """ Ensure raising on files where a file is corrupted. """
+
+    iday_corrupt_0: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path, date=dt.date(2022, 10, 20), contents=["\n"]  # completely empty
+    )
+    iday_corrupt_1: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path,
+        date=dt.date(2022, 10, 19),
+        contents=[
+            "2022-10-19 12:01,2022-10-19 22:02,,\n",
+            "\n",
+            "\n",
+        ],  # multiple empty lines
+    )
+    iday_corrupt_2: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path,
+        date=dt.date(2001, 9, 18),
+        contents=[
+            "2022-10-18 10:00,2022-10-18 11:00,,\n",
+            "2022-10-18 11:00,2022-10-18 11:30,something,\n",
+            "\n",  # empty line
+            "2022-10-18 13:00,2022-10-18 14:00,this,or the other\n",
+            '2022-10-18 14:00,2022-10-18 19:09,,"So "" fascinating"\n',
+        ],
+    )
+    for corrupt_day in [
+        iday_corrupt_0,
+        iday_corrupt_1,
+        iday_corrupt_2,
+    ]:
+        with pytest.raises(IOError):
+            list(corrupt_day.entries)
+
+
+def test_file_parsing_invalid_or_missing_dates(tmp_path: pathlib.Path):
+
+    iday_invdate_0: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path,
+        date=dt.date(2001, 9, 13),
+        contents=[",2001-09-13 11:00,,\n"],  # empty start
+    )
+    iday_invdate_1: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path,
+        date=dt.date(2001, 9, 14),
+        contents=["2001-09-14 09:30,,,\n"],  # empty end
+    )
+    iday_invdate_2: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path,
+        date=dt.date(2001, 9, 15),
+        contents=[",,,\n"],  # all fields empty (start and end are required)
+    )
+    iday_invdate_3: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path,
+        date=dt.date(2001, 9, 16),
+        contents=[",,category,message\n"],  # only category and message
+    )
+    iday_invdate_4: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
+        root=tmp_path,
+        date=dt.date(2001, 9, 17),
+        contents=[
+            "2001-09-17 11:00,2001-09-17 11:30,something,\n",
+            "2001-09-17 10:00,,,\n",  # empty end
+        ],
+    )
+    for invdateday in [
+        iday_invdate_0,
+        iday_invdate_1,
+        iday_invdate_2,
+        iday_invdate_3,
+        iday_invdate_4,
+    ]:
+        with pytest.raises(ValueError, match="does not match format"):
+            list(invdateday.entries)
+
+
+def _create_protocol_day_and_its_path_and_contents(
+    root: pathlib.Path, date: dt.date, contents: List[str]
+) -> ProtocolDay:
+    """ Create instance, ensure its path exists, write to the file. """
+    p_day: ProtocolDay = ProtocolDay(
+        root_directory=root,
+        date=date,
+    )
+
+    p_day.path.parent.mkdir(parents=True, exist_ok=True)
+    if p_day.path.exists():
+        raise RuntimeError("Caution: You wanted to create the same file twice!")
+    with open(p_day.path, "w") as p_file:
+        p_file.writelines(contents)
+
+    return p_day

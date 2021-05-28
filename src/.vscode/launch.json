@@ -4,14 +4,17 @@
 	// For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387
 	"version": "0.2.0",
 	"configurations": [
-
 		{
 			"name": "start work",
 			"type": "python",
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
-			"args": ["-d", "start", "now"]
+			"args": [
+				"-d",
+				"start",
+				"now"
+			]
 		},
 		{
 			"name": "stop work",
@@ -19,7 +22,11 @@
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
-			"args": ["-d", "stop", "now"]
+			"args": [
+				"-d",
+				"stop",
+				"now"
+			]
 		},
 		{
 			"name": "work status",
@@ -27,7 +34,10 @@
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
-			"args": ["-d", "status"]
+			"args": [
+				"-d",
+				"status"
+			]
 		},
 		{
 			"name": "work list --date 12.",
@@ -35,7 +45,12 @@
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
-			"args": ["-d", "list", "--date", "12."]
+			"args": [
+				"-d",
+				"list",
+				"--date",
+				"12."
+			]
 		},
 		{
 			"name": "work list --period 1.1.1900 31.12.2100",
@@ -43,7 +58,13 @@
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
-			"args": ["-d", "list", "--period", "1.1.1900", "31.12.2100"]
+			"args": [
+				"-d",
+				"list",
+				"--period",
+				"1.1.1900",
+				"31.12.2100"
+			]
 		},
 		{
 			"name": "work hours",
@@ -51,7 +72,10 @@
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
-			"args": ["-d", "hours"]
+			"args": [
+				"-d",
+				"hours"
+			]
 		},
 		{
 			"name": "work hours --target 1",
@@ -59,7 +83,12 @@
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
-			"args": ["-d", "hours", "-t", "1"]
+			"args": [
+				"-d",
+				"hours",
+				"-t",
+				"1"
+			]
 		},
 		{
 			"name": "work hours -db8u 23",
@@ -67,7 +96,23 @@
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
-			"args": ["-d", "hours", "-db8u", "23"]
+			"args": [
+				"-d",
+				"hours",
+				"-db8u",
+				"23"
+			]
+		},
+		{
+			"name": "work edit",
+			"type": "python",
+			"request": "launch",
+			"program": "${workspaceFolder}/work.py",
+			"console": "integratedTerminal",
+			"args": [
+				"-d",
+				"edit"
+			]
 		},
 		{
 			"name": "pytest",

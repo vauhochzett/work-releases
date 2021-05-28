@@ -83,9 +83,8 @@ MODES: Dict[str, Mode] = {
         SWITCH_NAMES,
         help="Short-hand for stop & start",
         description=(
-            "A short-hand for stop and start. 'switch A B -c foo' runs 'stop A -c foo',"
-            " then 'start B'. 'switch A -c foo -m bar' runs 'stop A -c foo -m bar', then"
-            " 'start A'. Flags are passed to stop, meaning they refer to the stopped run."
+            "A short-hand for stop and start. Flags are passed to stop, meaning they "
+            "refer to the stopped run."
         ),
     ),
     CANCEL_NAME: Mode(CANCEL_NAME, help="Cancel the current run"),
@@ -201,6 +200,17 @@ class Arguments:
         add_mode.add_argument(
             "time_to", metavar="TIME", help="End time. " + time_help_text
         )
+        add_mode.add_argument(
+            "--force",
+            action="store_true",
+            help=(
+                "Add even if an existing entry overlaps. "
+                "This can result in three outcomes: The old entry will be... "
+                "(1) subsumed (removed). "
+                "(2) cut (shortened) to make space. "
+                "(3) split in two parts, which are then cut (see 2)."
+            ),
+        )
 
         switch_mode = MODES[SWITCH_NAMES[0]].add_as_parser(modes)
         switch_mode.set_defaults(func=program.switch)
@@ -245,16 +255,9 @@ class Arguments:
             help="Also show the end time of a complete workday with respect to the week balance.",
         )
         hours_mode.add_argument(
-            "-b",
-            "--balance",
-            action="store_true",
-            dest="h_balance",
-            help="Also show the current week balance, including all hours worked today.",
-        )
-        hours_mode.add_argument(
             "-u",
             "--until",
-            metavar="T",
+            metavar="H:M",
             dest="h_until",
             help="Also show the hours that will have been worked at the given time.",
         )
@@ -265,7 +268,6 @@ class Arguments:
             "--target",
             metavar="H:M",
             dest="h_target",
-            type=str,
             help=target_arg_help_text_stub
             + "a workday of the specified length in hours:minutes.",
         )
@@ -274,9 +276,24 @@ class Arguments:
             "--eight",
             action="store_const",
             dest="h_target",
-            const=8,
+            const="8",
             help=target_arg_help_text_stub
             + "an 8 hour day (equivalent to --target 8).",
+        )
+        # Modifiers
+        hours_mode.add_argument(
+            "-p",
+            "--pause",
+            metavar="H:M",
+            dest="h_pause",
+            help="Assume for all calculations that work will be paused hours:minutes.",
+        )
+        hours_mode.add_argument(
+            "-s",
+            "--start",
+            metavar="H:M",
+            dest="h_start",
+            help="Override the start time assumed by hours. May only be used when no run is active.",
         )
 
         # Parent parser for date ranges

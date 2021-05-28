@@ -12,11 +12,11 @@ from typing import Iterable, List, Optional
 from work_components import util
 from work_components.consts import (
     DATETIME_FORMAT,
+    DAY_FILE_PATTERN,
+    MONTH_DIR_PATTERN,
+    PROTOCOL_FILE_EXTENSION,
     TIME_FORMAT,
     YEAR_DIR_PATTERN,
-    MONTH_DIR_PATTERN,
-    DAY_FILE_PATTERN,
-    PROTOCOL_FILE_EXTENSION,
 )
 
 ### Record container classes ###
@@ -58,6 +58,41 @@ class Record(object):
     def get_minutes(self) -> float:
         """ Return the total minutes in this record. """
         return util.minutes_difference(start=self.start, end=self.end)
+
+    def overlaps(self, other) -> bool:
+        """ Check if the given `Record` overlaps this. """
+        # Either other starts within us or we start within other. For start, we allow
+        # equality (in case of an exact overlap), but for end we don't (touching is
+        # not overlapping).
+        return (
+            self.start <= other.start < self.end
+            or other.start <= self.start < other.end
+        )
+
+    def touches(self, other) -> bool:
+        """ Check if the given `Record` touches this. """
+        return self.start == other.end or self.end == other.start
+
+    def merge(self, other):
+        # type: (Record) -> Record
+        """
+        Try to merge two records. Can only merge touching or overlapping records that are otherwise identical.
+
+        Raises if the merge is unsuccessful.
+        """
+
+        if not (self.overlaps(other) or self.touches(other)):
+            raise Record.UnmergeableError("Time does not overlap or touch.")
+
+        if not (self.category == other.category and self.message == other.message):
+            raise Record.UnmergeableError("Category or message differ.")
+
+        return Record(
+            start=min((self.start, other.start)),
+            end=max((self.end, other.end)),
+            category=self.category,
+            message=self.message,
+        )
 
     def to_protocol_row(self) -> List[str]:
         """ Create a row for a protocol file from this record. """
@@ -102,30 +137,6 @@ class Record(object):
             and self.message == other.message
         )
 
-    def merge(self, other):
-        # type: (Record) -> Record
-        """
-        Try to merge two records. Can only merge touching or overlapping records that are otherwise identical.
-
-        Raises if the merge is unsuccessful.
-        """
-
-        if not (
-            self.start <= other.start <= self.end
-            or other.start <= self.start <= other.end
-        ):
-            raise Record.UnmergeableError("Time does not overlap or touch.")
-
-        if not (self.category == other.category and self.message == other.message):
-            raise Record.UnmergeableError("Category or message differ.")
-
-        return Record(
-            start=min((self.start, other.start)),
-            end=max((self.end, other.end)),
-            category=self.category,
-            message=self.message,
-        )
-
     @staticmethod
     def from_protocol_row(row):
         # type: (List[str]) -> Record
@@ -142,9 +153,8 @@ class Record(object):
             )
 
         if len(row) != 4:
-            raise IOError(
-                f"Detected corrupted protocol row (expected 4 elements, got {len(row)}). "
-                "Please fix manually."
+            raise Record.CorruptedProtocolRowError(
+                f"expected 4 elements, got {len(row)}"
             )
 
         start: str
@@ -159,8 +169,14 @@ class Record(object):
         )
 
     class UnmergeableError(Exception):
-        def __init__(self, msg):
+        def __init__(self, msg: str) -> None:
             super().__init__(f"Unmergeable records: {msg}")
+
+    class CorruptedProtocolRowError(Exception):
+        def __init__(self, msg: str) -> None:
+            super().__init__(
+                f"Detected corrupted protocol row ({msg}). Please fix manually."
+            )
 
 
 ### Protocol container classes ###
@@ -183,7 +199,7 @@ class ProtocolMeta(object):
             return False
         return True
 
-    def add(self, record: Record) -> None:
+    def add(self, record: Record, force: bool = False) -> None:
         """ Add an entry to this object. """
         raise NotImplementedError()
 
@@ -248,7 +264,8 @@ class ProtocolDay(ProtocolMeta):
             for row in reader:
                 try:
                     record = Record.from_protocol_row(row)
-                except IOError as err:
+                    self._raise_if_invalid_for_me(record)
+                except Record.CorruptedProtocolRowError as err:
                     raise IOError(f"{err}\n  In: {self.path}")
                 entries.append(record)
 
@@ -257,13 +274,26 @@ class ProtocolDay(ProtocolMeta):
 
         return entries
 
-    def add(self, record: Record) -> None:
-        """ Store a new entry on disk. Rewrites the file. """
+    def _raise_if_invalid_for_me(self, record: Record):
+        """ Check if the record matches this ProtocolDay and raise if not. """
+        if record.start.date() != self.date:
+            raise Record.CorruptedProtocolRowError("date does not match file path")
+        if record.start.date() != record.end.date():
+            raise Record.CorruptedProtocolRowError("start and end date differ")
+
+    def add(self, record: Record, force: bool = False) -> None:
+        """
+        Store a new entry on disk. Rewrites the file.
+
+        force: Overwrite existing entries if necessary.
+        """
 
         if record.start.date() != self.date or record.end.date() != self.date:
             raise IOError("Given start or end time lie on a different day!")
 
         entries: List[Record] = self.entries
+        if force:
+            entries = self._cut(entries=entries, space_for=record)
         entries.append(record)
         try:
             entries_processed: List[Record] = sort_and_merge(entries)
@@ -271,6 +301,79 @@ class ProtocolDay(ProtocolMeta):
             raise ValueError(f"{str(ve)}\nIn file: {self.path}")
 
         self._write_out(records=entries_processed)
+
+    def _cut(self, entries: List[Record], space_for: Record) -> List[Record]:
+        """ Remove any overlaps with `space_for` in the given list of entries. """
+        processed_entries: List[Record] = []
+        for entry in entries:
+            # Non-overlapping and touching entries are kept as-is
+            if entry.start >= space_for.end or entry.end <= space_for.start:
+                processed_entries.append(entry)
+                continue
+
+            entry_str: str = entry.strf(TIME_FORMAT)
+
+            # Full overlap: start at or after start && end before or at end
+            # Action: Do nothing == remove
+            if entry.start >= space_for.start and entry.end <= space_for.end:
+                print(f"Existing record overwritten: {entry_str}")
+                continue
+
+            # Internal overlap: start before start && end after end
+            # Action: Split entry and add both remaining entries
+            if entry.start < space_for.start and entry.end > space_for.end:
+                # space_for:         xxxx
+                # entry:          zzzzzzzzzzzz
+                # entry_left:     zzz
+                # entry_right:           zzzzz
+                entry_left: Record = Record(
+                    start=entry.start,
+                    end=space_for.start,
+                    category=entry.category,
+                    message=entry.message,
+                )
+                entry_right: Record = Record(
+                    start=space_for.end,
+                    end=entry.end,
+                    category=entry.category,
+                    message=entry.message,
+                )
+                processed_entries.extend([entry_left, entry_right])
+                print(
+                    f"Existing record split up: {entry_str}\n"
+                    f"  ➜  {entry_left.strftime(TIME_FORMAT)}  &  {entry_right.strftime(TIME_FORMAT)}"
+                )
+                continue
+
+            # Partial overlaps modify start / end time only
+            modified_start: dt.datetime = entry.start
+            modified_end: dt.datetime = entry.end
+
+            # Partial overlap from left: start before, but end within
+            # Action: Shorten at end
+            if entry.start < space_for.start:
+                assert entry.end <= space_for.end
+                modified_end = space_for.start
+            # Remaining is a partial overlap from right: start within, but end after
+            # Action: Shorten at start
+            else:
+                assert entry.end > space_for.end and entry.start >= space_for.start
+                modified_start = space_for.end
+
+            modified_entry: Record = Record(
+                start=modified_start,
+                end=modified_end,
+                category=entry.category,
+                message=entry.message,
+            )
+            processed_entries.append(modified_entry)
+            # Message for both overlap types
+            print(
+                f"Existing record shortened (was {entry.strftime(TIME_FORMAT)}):"
+                f" {modified_entry.strf(TIME_FORMAT)}"
+            )
+
+        return processed_entries
 
     def remove(self, record: Record) -> None:
         """ Remove a record from the protocol. Raises if it does not exist. """
@@ -426,7 +529,7 @@ class Protocol(ProtocolMeta):
             yield child
 
 
-def sort_and_merge(entries: List[Record]) -> List[Record]:
+def sort_and_merge(entries: List[Record], output: bool = True) -> List[Record]:
     """ Sort the given entries based on their start time and merge touching and mergeable entries. """
 
     # Before entries are added, the DAO checks and prevents overlaps. Therefore, we can
@@ -460,12 +563,13 @@ def sort_and_merge(entries: List[Record]) -> List[Record]:
         try:
             merged_record: Record = last_record.merge(next_record)
             # Mergeable: Merge and store
-            print(
-                "Info: Detected mergeable entries in protocol. Merging...\n"
-                f"    {last_record.strf(TIME_FORMAT)}\n"
-                f"  + {next_record.strf(TIME_FORMAT)}\n"
-                f"  = {merged_record.strf(TIME_FORMAT)}"
-            )
+            if output:
+                print(
+                    "Info: Detected mergeable entries in protocol. Merging...\n"
+                    f"    {last_record.strf(TIME_FORMAT)}\n"
+                    f"  + {next_record.strf(TIME_FORMAT)}\n"
+                    f"  = {merged_record.strf(TIME_FORMAT)}"
+                )
             result[last_insert] = merged_record
         except Record.UnmergeableError:
             # Not mergeable: Store

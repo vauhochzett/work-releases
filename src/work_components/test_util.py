@@ -2,11 +2,18 @@
 """ Unit tests for util.py """
 
 import datetime as dt
-import pytest
+import random
 from typing import List, Tuple
 
-from work_components import util
+import pytest
 
+from work_components.util import (
+    Color,
+    PrinTable,
+    get_period,
+    minutes_difference,
+    verify_date_arguments,
+)
 
 # fmt: off
 
@@ -19,7 +26,7 @@ def test_verify_date_arguments():
         (1900,    1,    1),
     ]:
         # Should not raise
-        util.verify_date_arguments(year=y, month=m, day=d)
+        verify_date_arguments(year=y, month=m, day=d)
 
     for u, v, w in [
         # Valid values, invalid combination
@@ -37,7 +44,7 @@ def test_verify_date_arguments():
         (None,   13, None),
     ]:
         with pytest.raises(ValueError):
-            util.verify_date_arguments(year=u, month=v, day=w)
+            verify_date_arguments(year=u, month=v, day=w)
 
 def test_minutes_difference():
     """ Tests for util.minutes_difference() """
@@ -54,7 +61,7 @@ def test_minutes_difference():
         left_time = time
         right_time = time + dt.timedelta(minutes=offset)
         expected_diff: float = offset
-        actual_diff: float = util.minutes_difference(start=left_time, end=right_time)
+        actual_diff: float = minutes_difference(start=left_time, end=right_time)
         assert expected_diff == actual_diff
 
 
@@ -76,5 +83,117 @@ def test_get_period():
     ]
 
     for input_start, input_end, expected_result in test_cases:
-        actual_result = util.get_period(period_start=input_start, period_end=input_end)
+        actual_result = get_period(period_start=input_start, period_end=input_end)
         assert expected_result == actual_result
+
+
+# fmt: on
+
+# Tests for the Color class
+
+
+def test_color_regression():
+    """ Ensure the expected result for happy cases. """
+    assert "\x1b[38;5;27mbla\x1b[0m" == Color.color("bla", Color.BLUE)
+    assert "\x1b[48;5;242m  \x1b[0m" == Color.color("  ", Color.GRAY, True)
+
+
+def test_color_clear():
+    """ Test clearing of color codes for difficult cases. """
+    assert "bla" == Color.clear("\x1b[38;5;27mbla\x1b[0m")
+    assert "" == Color.clear("\x1b[48;5;242m\x1b[0m")
+    assert "      " == Color.clear(
+        "\x1b[48;5;2m\x1b[4;5;3m \x1b[48;7;242m  \x1b[14;14;14m   "
+    )
+    assert "ls\r\nexamplefile.zip\r\n" == Color.clear(
+        "ls\r\n\x1b[00m\x1b[01;31mexamplefile.zip\x1b[00m\r\n\x1b[01;31m"
+    )
+    assert "\tmu01bx100;;" == Color.clear("\t\u001b[0;35mmu01b\u001b[0mx100;;")
+
+
+# Tests for the PrinTable class
+
+
+def test_printable_basic():
+    """ Ensure that rows do not grow in size. """
+
+    pt1: PrinTable = PrinTable()
+    pt1_rows: List[List[str]] = [
+        [],
+        [""],
+        [""] * 2,
+        [""] * 3,
+        ["", "123456789", "", "123456789"],
+        [""] * 5,
+        [""] * 100,
+    ]
+    for row in pt1_rows:
+        pt1.add_row(row)
+
+    for i, processed_row in enumerate(pt1.printable()):
+        assert len(processed_row) == len(pt1_rows[i])
+
+
+def printable_differing_length():
+    """ Ensure that cols of different input size are the same width after processing. """
+
+    pt2: PrinTable = PrinTable()
+    for row in [
+        ["", "123456789", "", ""],
+        ["123456789", "", "123456789", ""],
+        ["", "", "", "123456789"],
+    ]:
+        pt2.add_row(row)
+
+    for processed_row in pt2.printable():
+        for col in processed_row:
+            assert len("123456789") == len(col)
+
+
+def printable_color_codes():
+    """ Ensure that color codes and space characters do not influence the length calculation. """
+
+    pt3: PrinTable = PrinTable()
+    base_row: List[str] = [
+        "abcdefg ",
+        " hijklmn",
+        "\t op qr \n",
+        "stuvwxyz y  x   w  v u  ",
+    ]
+    for row in [
+        base_row.copy(),
+        [
+            Color.color(
+                t,
+                random.choice([Color.BLUE, Color.GRAY, Color.GREEN]),
+                bg=random.choice([True, False]),
+            )
+            for t in base_row
+        ],
+        [base_row[0][0:2] + Color.color(base_row[0][2:4], Color.RED) + base_row[0][4:]]
+        + base_row[1:3]
+        + [Color.bold(t) for t in base_row[3].split(" ")],
+    ]:
+        pt3.add_row(row)
+
+    for processed_row in pt3.printable():
+        for i, col in enumerate(processed_row):
+            assert len(base_row[i]) == len(col)
+
+
+def printable_spaces_only():
+    """ Ensure that spaces are counted correctly. """
+
+    pt4: PrinTable = PrinTable()
+    for row in [
+        ["", " " * 1, " " * 2, " " * 3, " " * 4, " " * 5],
+        [" " * 1, " " * 2, " " * 3, " " * 4, " " * 5, ""],
+        [" " * 2, " " * 3, " " * 4, " " * 5, "", " " * 1],
+        [" " * 3, " " * 4, " " * 5, "", " " * 1, " " * 2],
+        [" " * 4, " " * 5, "", " " * 1, " " * 2, " " * 3],
+        [" " * 5, "", " " * 1, " " * 2, " " * 3, " " * 4],
+    ]:
+        pt4.add_row(row)
+
+    for processed_row in pt4.printable():
+        assert [" " * 5] * 6 == processed_row

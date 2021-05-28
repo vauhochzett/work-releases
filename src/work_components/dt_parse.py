@@ -2,9 +2,9 @@
 """ Smart date/time parsing """
 
 import datetime as dt
-from enum import Enum
 import re
-from typing import Optional, List, Tuple
+from enum import Enum
+from typing import List, Optional, Tuple
 
 from work_components import consts, util
 
@@ -85,6 +85,13 @@ def parse_time_str(argument: str) -> dt.time:
     minute = int(match.group(2))
 
     return dt.time(hour=hour, minute=minute)
+
+
+def parse_time_period_str(argument: str) -> Tuple[int, int]:
+    """ Return the hours and minutes of a period denoted as H:M. """
+    time: dt.time = parse_time_str(argument)
+    assert time.second == 0
+    return time.hour, time.minute
 
 
 # date resolution and parsing #

@@ -6,8 +6,8 @@ import io
 import json
 import os
 from typing import IO, Dict, List, Optional
-from work_components import consts
 
+from work_components import consts
 from work_components.consts import RC_FILE_PATH
 
 # When a new key is to be added:

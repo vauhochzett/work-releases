@@ -3,8 +3,9 @@
 """ Utils for the work module. """
 
 import datetime as dt
+import re
 from collections import Counter
-from typing import List, Optional
+from typing import Iterable, List, Optional
 
 
 def verify_date_arguments(
@@ -48,21 +49,63 @@ def get_period(period_start: dt.date, period_end: dt.date) -> List[dt.date]:
     return period
 
 
+class Color(object):
+    """ See https://en.wikipedia.org/wiki/ANSI_escape_code#8-bit """
+
+    BLUE = 27
+    GRAY = 242
+    GREEN = 34
+    ORANGE = 202
+    RED = 9
+
+    @staticmethod
+    def color(text: str, clr_code: int, bg: bool = False) -> str:
+        fg_bg_code = "38" if not bg else "48"
+        return Color._format(
+            text=text, format_code="{};5;{}".format(fg_bg_code, clr_code)
+        )
+
+    @staticmethod
+    def bold(text: str) -> str:
+        return Color._format(text=text, format_code="1")
+
+    @staticmethod
+    def _format(text: str, format_code: str) -> str:
+        return "\x1b[{}m{}\x1b[0m".format(format_code, text)
+
+    @staticmethod
+    def clear(text: str) -> str:
+        """Clear any applied escape sequences from the text."""
+        return re.sub(r"\x1b\[[0-?]*[ -\/]*[@-~]", "", text)
+
+
 class PrinTable:
+    """ Automatically justify strings in rows for a formatted table. """
+
     def __init__(self) -> None:
         self.rows: List[List[str]] = []
-        self.col_widths: Counter = Counter()
 
     def add_row(self, row: List[str]) -> None:
         self.rows.append(row)
-        for i, col in enumerate(row):
-            self.col_widths[i] = max(self.col_widths[i], len(col))
 
-    def printable(self) -> List[List[str]]:
+    def printable(self) -> Iterable[List[str]]:
         """ Return rows with each cell left-justified to match the column width. """
-        result: List[List[str]] = []
+        # Calculate column widths for printing
+        col_widths: Counter = Counter()
         for row in self.rows:
-            result.append([])
             for i, col in enumerate(row):
-                result[-1].append(col.ljust(self.col_widths[i]))
-        return result
+                # Clear the col of color codes before computing the string length
+                col_widths[i] = max(col_widths[i], self._actual_len(col))
+
+        # Return justified rows
+        for row in self.rows:
+            formatted_row: List[str] = []
+            for i, col in enumerate(row):
+                delta_len: int = col_widths[i] - self._actual_len(col)
+                formatted_row.append(col.ljust(len(col) + delta_len))
+            yield formatted_row
+
+    @staticmethod
+    def _actual_len(col: str) -> int:
+        """ The length of the string not counting escape sequences. """
+        return len(Color.clear(col))

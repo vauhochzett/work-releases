@@ -9,17 +9,9 @@ from types import SimpleNamespace
 from typing import List, Tuple
 
 from work import InvalidOperationWarning, Work
-from work_components.arguments import (
-    ADD_NAME,
-    START_NAME,
-    STOP_NAME,
-    SWITCH_NAMES,
-)
+from work_components.arguments import ADD_NAME, START_NAME, STOP_NAME, SWITCH_NAMES
 from work_components.container import Record
-from work_components.test_helpers import (
-    get_datetime_HHMM,
-    datetimes_are_equal,
-)
+from work_components.test_helpers import datetimes_are_equal, get_datetime_HHMM
 
 TIME_FORMATTER = lambda t: t.strftime("%H:%M (%d.%m.%Y)")
 

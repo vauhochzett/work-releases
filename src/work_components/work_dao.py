@@ -5,13 +5,13 @@
 import datetime as dt
 import pathlib
 import re
-from typing import List, Optional, Tuple
 import zlib
+from typing import List, Optional, Tuple
 
 from work_components.consts import (
     DATETIME_FORMAT,
-    INFO_FILE_NAME,
     INFO_FILE_CONTENT,
+    INFO_FILE_NAME,
     INFO_FILE_PATTERN,
     PROTOCOL_DIRECTORY_NAME,
     PROTOCOL_VERSION,
@@ -19,9 +19,9 @@ from work_components.consts import (
 )
 from work_components.container import (
     Protocol,
-    ProtocolRange,
     ProtocolDay,
     ProtocolMeta,
+    ProtocolRange,
     Record,
 )
 
@@ -79,6 +79,7 @@ class WorkDao(object):
         end_time: dt.datetime,
         category: str,
         message: str,
+        force: bool = False,
     ) -> None:
         """
         Add the given elements to the end of the protocol file.
@@ -91,7 +92,7 @@ class WorkDao(object):
         if start_time.date() != end_time.date():
             raise ValueError("Start and end lie on different dates!")
 
-        if self.has_entry(start_time=start_time, end_time=end_time):
+        if not force and self.has_entry(start_time=start_time, end_time=end_time):
             raise RuntimeError("Given time(s) overlap with existing protocol entry")
 
         # Both start and end lie on the same day, so we can just use one date
@@ -105,7 +106,8 @@ class WorkDao(object):
                 end=end_time,
                 category=category,
                 message=message,
-            )
+            ),
+            force=force,
         )
 
         # Update the edit time and checksum
@@ -143,8 +145,8 @@ class WorkDao(object):
     def has_entry(self, start_time: dt.datetime, end_time: dt.datetime = None) -> bool:
         """ Check whether an existing entry overlaps the given time. """
 
-        # Minimum run length: 15 minutes
-        end_time = end_time or start_time + dt.timedelta(minutes=15)
+        # Minimum run length: 1 minute
+        end_time = end_time or start_time + dt.timedelta(minutes=1)
 
         start_date: dt.date = start_time.date()
         end_date: dt.date = end_time.date()
@@ -163,7 +165,7 @@ class WorkDao(object):
         for protocol_day in protocol_days:
             for record in protocol_day.entries:
                 # "Touching" of entries (so start_time == existing_end or end_time == existing_start) is allowed
-                if start_time < record.end and end_time > record.start:
+                if record.overlaps(Record(start=start_time, end=end_time)):
                     return True
 
         return False

@@ -1,12 +1,14 @@
 [tool.poetry]
-name = "work"
-version = "0.97.0"
+name = "work-time-log"
+version = "0.98.0"
 description = "Manual time tracking via a CLI that works similarly to git."
 authors = ["Valentin <noemail@example.com>"]
+readme = "README.md"
 packages = [
     { include = "work.py", from = "src" },
     { include = "work_components", from = "src" },
 ]
+exclude = [ "src/work_components/test_*" ]
 
 [tool.poetry.scripts]
 work = "work:main"

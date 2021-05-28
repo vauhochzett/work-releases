@@ -2,17 +2,15 @@
 
 """ The DAO for the recess files. """
 
-from dataclasses import dataclass
 import datetime as dt
 import json
+from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Set
-from work_components import util
+from typing import DefaultDict, Dict, List, Optional
 
-from work_components.consts import (
-    RECESS_DIRECTORY_NAME,
-    RECESS_FILE_EXTENSION,
-)
+from work_components import util
+from work_components.consts import RECESS_DIRECTORY_NAME, RECESS_FILE_EXTENSION
 
 # Each recess file is a JSON dictionary with three elements:
 # holidays          = []  --  a list of holidays
@@ -151,6 +149,11 @@ class RecessFile:
         in_holidays: bool = Holiday(date=date) in self.holidays
         in_reduceds: bool = any([rhd.date == date for rhd in self.reduced_hour_days])
         in_vacations: bool = Vacation(date=date) in self.vacations
+        if not in_holidays and not in_reduceds and not in_vacations:
+            raise ValueError(
+                f"Recess day {date.strftime('%d.%m.%Y')} could not be "
+                "removed, as it does not exist."
+            )
         # XOR (^) is only True if exactly one of the arguments is True.
         if not (in_holidays ^ in_reduceds ^ in_vacations):
             raise NotImplementedError(
@@ -172,10 +175,7 @@ class RecessFile:
         try:
             container.remove(remove_me)
         except ValueError:
-            raise ValueError(
-                f"Recess day {remove_me.date.strftime('%d.%m.%Y')} could not be "
-                "removed, as it does not exist."
-            )
+            raise RuntimeError("Could not delete nonexistent recess day.")
         self._write_out()
 
     def _write_out(self):
@@ -237,8 +237,7 @@ class RecessDao:
 
     def add_vacation(self, first_day: dt.date, last_day: dt.date) -> None:
         dates: List[dt.date] = util.get_period(first_day, last_day)
-        years: Set[int] = {d.year for d in dates}
-        vacations_by_year: Dict[int, List[Vacation]] = dict.fromkeys(years, [])
+        vacations_by_year: DefaultDict[int, List[Vacation]] = defaultdict(list)
         for d in dates:
             vacations_by_year[d.year].append(Vacation(date=d))
         for y in vacations_by_year:

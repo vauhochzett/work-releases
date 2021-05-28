@@ -3,20 +3,20 @@
 
 import datetime as dt
 import math
-import pytest
 from typing import List, Tuple
+
+import pytest
 
 import work_components.dt_parse as dtp
 from work_components.test_helpers import (
+    datetimes_are_equal,
     get_date_DD,
     get_date_DDMM,
     get_date_DDMMYYYY,
     get_datetime_HHMM,
     get_time_HHMM,
-    datetimes_are_equal,
     times_are_equal,
 )
-
 
 LONG_TIME_FORMAT = "%H:%M %d.%m.%Y"
 
@@ -58,7 +58,7 @@ def test_resolve_time_argument():
 
 
 def test_round_time_basic():
-    """ Tests for Work().round_time(baseline_time, mode) """
+    """ Tests for dt_parse.round_time(baseline_time, mode) """
 
     time_norounding_1 = get_datetime_HHMM("9:15")
     time_norounding_2 = get_datetime_HHMM("15:00")
@@ -127,7 +127,7 @@ def test_round_time_basic():
 
 
 def test_round_time_buckets():
-    """ Tests for Work().round_time(baseline_time, mode) varying the buckets """
+    """ Tests for dt_parse.round_time(baseline_time, mode) varying the buckets """
 
     # A few test cases with different buckets
     # fmt: off
@@ -148,7 +148,7 @@ def test_round_time_buckets():
 
 
 def test_parse_time_str():
-    """ Tests for Work().parse_time_str(time_str) """
+    """ Tests for dt_parse.parse_time_str(time_str) """
 
     # given_str, expected_result
     # fmt: off
@@ -171,6 +171,32 @@ def test_parse_time_str():
     for given_str, expected_result in test_cases:
         actual_result: dt.time = dtp.parse_time_str(given_str)
         assert times_are_equal(expected_result, actual_result)
+
+
+def test_parse_time_period_str():
+    """ Tests for dt_parse.parse_time_period_str(period_str) """
+
+    # given_str, expected_result
+    # fmt: off
+    test_cases: List[Tuple[str, Tuple[int, int]]] = [
+        # Just the hour
+        ( "0", ( 0, 0)),
+        ( "1", ( 1, 0)),
+        ("12", (12, 0)),
+        ("19", (19, 0)),
+        ("23", (23, 0)),
+        # HH:MM
+        ("00:00", ( 0,  0)),
+        ("05:2",  ( 5,  2)),
+        ( "7:29", ( 7, 29)),
+        ("22:01", ( 22, 1)),
+        ("23:59", (23, 59)),
+    ]
+    # fmt: on
+
+    for given_str, expected_result in test_cases:
+        actual_result: Tuple[int, int] = dtp.parse_time_period_str(given_str)
+        assert actual_result == expected_result
 
 
 def test_resolve_date_argument():
@@ -213,7 +239,7 @@ def test_resolve_day_argument_raising():
 
 
 def test_parse_date_str():
-    """ Tests for Work().parse_date_str(date_str) """
+    """ Tests for dt_parse.parse_date_str(date_str) """
 
     # given_str, expected_result
     # fmt: off
