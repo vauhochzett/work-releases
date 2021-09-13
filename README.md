@@ -8,9 +8,169 @@
 
 # Release history
 
-## 0.98 (WIP)
+## 0.99 (WIP): Getting a better view
 
-This is a work-in-progress release. Currently released version: `0.98.0` (2021-09-11)
+This is a work-in-progress release. Currently released version: `0.99.0` (2022-02-22)
+
+### New mode `view`
+
+- Until now, the only way to view entries was grouped by date (with `list`).
+- The new mode `view` allows other views on entries.
+- This version adds the `by-category` and `balance` view.
+
+#### `view by-category`
+
+- View entries grouped by their category.
+- Use cases:
+  + Quickly view categories used in the past in a compact form.
+  + Check how much work was done for a specific project (category), e.g. in the current week.
+
+For example:
+
+```bash
+$ work view by-category --since 1.2.
+category            hours        %      records
+-----------------------------------------------
+project-A/coding    16 h 30 m    40%    17
+meetings            9 h          21%    5
+∅                   7 h          17%    19
+project-B/coding    4 h 30 m     10%    7
+project-B/slides    3 h 30 m     8%     4
+help                30 m         1%     1
+-----------------------------------------------
+Total               41 h                76
+```
+
+Above, `∅` is used to represent entries without a category.
+
+We could combine this with a filter (more on the new filters below) to check how much we worked for `project-B`:
+
+```bash
+$ work view by-category --since 1.2. --Fc "project-B*"
+category            hours        %      records
+-----------------------------------------------
+project-B/coding    4 h 30 m     56%    7
+project-B/slides    3 h 30 m     44%    4
+-----------------------------------------------
+Total               8 h                 11
+```
+
+#### `view balance`
+
+- View the balance, and how it developed, over multiple weeks or longer periods.
+- Until now, the balance was only tracked over the current week. This view allows arbitrary periods for balance calculation.
+- Use case: Check for accumulated overtime over a longer period of time, e.g. the past year or even since you started tracking your work.
+
+For example, assuming it is Tuesday, 2022-02-22:
+
+```bash
+$ work view balance --week
+Day      Date      Days    Expected    Worked       Balance graph
+-----------------------------------------------------------------------
+Mon      21.02.    1       8 h         8 h          |        |        |
+Tue      22.02.    1       8 h         5 h 45 m     |      ==|        |
+Wed      23.02.    1       8 h         0 m          |========|        |
+Thu      24.02.    1       8 h         0 m          |========|        |
+Fri      25.02.    1       8 h         0 m          |========|        |
+Sat      26.02.    1       0 m         0 m          |        |        |
+Sun      27.02.    1       0 m         0 m          |        |        |
+-----------------------------------------------------------------------
+Total              7       40 h        13 h 45 m    26 h 15 m remaining
+```
+
+Alternatively, we can take a look back to previous weeks, e.g.:
+
+```bash
+$ work view balance --period 3.1. 20.2.
+Week     Date range         Days    Expected    Worked       Balance graph
+--------------------------------------------------------------------------------
+w. 01    03.01. – 09.01.    7       32 h        32 h         |        |        |
+w. 02    10.01. – 16.01.    7       40 h        40 h         |        |        |
+w. 03    17.01. – 23.01.    7       40 h        40 h         |        |        |
+w. 04    24.01. – 30.01.    7       40 h        40 h         |        |        |
+w. 05    31.01. – 06.02.    7       40 h        37 h 30 m    |       =|        |
+w. 06    07.02. – 13.02.    7       40 h        42 h 30 m    |        |=       |
+w. 07    14.02. – 20.02.    7       40 h        45 h         |        |=       |
+--------------------------------------------------------------------------------
+Total                       49      272 h       277 h        5 h overtime
+```
+
+Longer periods are grouped by month:
+
+```bash
+$ work view balance --period 1.9.21 31.12.2021
+Month    Date range             Days    Expected    Worked       Balance graph
+-------------------------------------------------------------------------------------
+Sep      01.09.21 – 30.09.21    30      176 h       177 h        |        |        |
+Oct      01.10.21 – 31.10.21    31      168 h       168 h        |        |        |
+Nov      01.11.21 – 30.11.21    30      176 h       180 h        |        |        |
+Dec      01.12.21 – 31.12.21    31      144 h       100 h        |      ==|        |
+-------------------------------------------------------------------------------------
+Total                           122     664 h       625 h        39 h remaining
+```
+
+### Filtering for `list` (and `view`)
+
+- Beyond selecting the date (range), records can now optionally be filtered based on both category or message.
+- New flags: `--filter-category` / `--Fc` and `--filter-message` / `--Fm`
+- By default, the complete category or message must match, but glob patterns (with `*`) are supported.
+
+For example:
+
+```bash
+$ work ls
+Tue, 22.02.: 3 records
+10:00 – 12:00 | 2 h   (project-B/slides)   "Slides for customer meeting on 2022-03-01"
+12:00 – 12:30 | 3 h   (project-A/coding)
+14:00 – 15:00 | 45 m                       "Cleaned office"
+              = 5 h 45 m
+
+$ work ls --Fc "project*"
+Tue, 22.02.: 2 records
+10:00 – 12:00 | 2 h   (project-B/slides)   "Slides for customer meeting on 2022-03-01"
+12:00 – 12:30 | 3 h   (project-A/coding)
+              = 5 h
+
+$ work ls --Fc "project*" --Fm "*customer*"
+Tue, 22.02.: 1 record
+10:00 – 12:00 | 2 h   (project-B/slides)   "Slides for customer meeting on 2022-03-01"
+              = 2 h
+```
+
+### Expanded date selection
+
+- `add`, `edit`, and `remove` now also support `--yesterday` / `-1` and `--day`
+- For `list`, `view`, and `export`:
+  + New `--since` selector equivalent to `--period X today`
+  + The `--month` selector now allows (optionally) passing a DATE, to select a month by one of its dates. E.g., `--month 1.1.` selects January of the current year.
+
+### More robust `edit`ing
+
+- The improved handling for multi-record editing introduced in v0.97 has been finalized.
+- Most noticeable will be that now multiple entries can be edited in such a way that each individual edit would be invalid, but the final state is valid again. E.g., two records (`10–12` and `12–13`) can be shifted at once (to `10–12:30` and `12:30–13`).
+- Also, if an individual edit operation encounters an error, the complete edit will be rolled back safely.
+
+### Changes
+
+- If an invalid state is detected but fixed by the user, the originally requested command is now retried automatically.
+- Output:
+  + `hours`: Both `--until` and `--target` / `-8` now print the projected balance at the assumed end time.
+  + When stopping or switching, the recorded run length will be printed out, e.g.: `"Stopped work at 17:30 today (30 m recorded)"`
+  + When an invalid state is detected, the user will no longer be offered to "abort", instead use Ctrl-C.
+- CLI:
+  + `switch`: The command alias `pause` will be deprecated in an upcoming version; a warning is printed if it is used.
+  + `recess`: The primary name has been changed to `free-days` for clarity. The alias `recess` will remain as an option for now.
+  + The short flag for `--version` is now `-V`.
+- This version removes the migration code for the info file.
+
+### Fixed bugs
+
+- `edit`: Invalid changes no longer lead to deletion of the last edited record.
+
+
+## 0.98: Improved selection interface and fine-grained `hours` calculation
+
+Final release version: `0.98.1` (2021-12-18)
 
 ### New `edit` and `remove` selection interface
 
@@ -77,9 +237,10 @@ Assuming you start at 14:00 and take 30 m of breaks:
 
 - Corrupted files will now be detected more robustly while parsing. Specifically this covers the case that a file is formatted validly, but the contents violate assumed invariants.
 
-### Fixes
+### Fixed bugs
 
 - `recess`: If a vacation was added over multiple years, the days were added to both years.
+- `hours`: If a day started with overtime, an exception was raised.
 
 
 ## 0.97: Force actions and edit better

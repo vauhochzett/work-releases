@@ -1,0 +1,4 @@
+[MESSAGES CONTROL]
+
+disable=misplaced-comparison-constant,
+        consider-using-f-string

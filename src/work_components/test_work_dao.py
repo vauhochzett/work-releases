@@ -8,13 +8,8 @@ from typing import Callable, List
 import pytest
 
 from work_components.container import Record
-from work_components.test_helpers import get_datetime_HHMM
+from work_components.test_helpers import fixture_tmp_work_dao, get_datetime_HHMM
 from work_components.work_dao import WorkDao
-
-
-@pytest.fixture
-def tmp_work_dao(tmp_path: pathlib.Path):
-    return WorkDao(str(tmp_path))
 
 
 def test_start_stop_cancel(tmp_work_dao: WorkDao):
@@ -399,10 +394,10 @@ def test_get_entries_has_entry(tmp_work_dao: WorkDao):
     assert 2 == len(tmp_work_dao.get_entries(date=dt.date(year=2020, month=12, day=12)))
 
     # Specify month range
-    assert 3 == len(tmp_work_dao.get_entries(range=(dt.date(2020, 12, 1), dt.date(2020, 12, 31))))
+    assert 3 == len(tmp_work_dao.get_entries(date_range=(dt.date(2020, 12, 1), dt.date(2020, 12, 31))))
 
     # Specify year range for all entries that year
-    years_entries: List[Record] = tmp_work_dao.get_entries(range=(dt.date(2020, 1, 1), dt.date(2020, 12, 31)))
+    years_entries: List[Record] = tmp_work_dao.get_entries(date_range=(dt.date(2020, 1, 1), dt.date(2020, 12, 31)))
     assert years_entries == sorted(entries_to_find_2020, key=lambda r: r.start)
 
     # fmt: on

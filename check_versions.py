@@ -18,7 +18,7 @@ def main():
     main_file_version:str
 
     work = importlib.import_module(".".join(MAIN_FILE))
-    main_file_version = work.VERSION
+    main_file_version = work.__version__
 
     if not os.path.lexists(TOML):
         toml_version = main_file_version

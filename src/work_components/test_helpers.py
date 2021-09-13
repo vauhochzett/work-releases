@@ -1,8 +1,25 @@
 #!/usr/bin/env python3
 """ Shared util functions """
 
+# pylint: disable=missing-function-docstring, invalid-name
+
 import datetime as dt
+import pathlib
 from types import SimpleNamespace
+
+import pytest
+
+from work_components.work_dao import WorkDao
+
+## Fixtures ##
+
+
+@pytest.fixture(name="tmp_work_dao")
+def fixture_tmp_work_dao(tmp_path: pathlib.Path):
+    return WorkDao(tmp_path)
+
+
+## Methods ##
 
 
 def get_time_HHMM(time_string) -> dt.time:

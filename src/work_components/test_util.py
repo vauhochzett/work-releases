@@ -11,9 +11,39 @@ from work_components.util import (
     Color,
     PrinTable,
     get_period,
+    is_continuous_period,
     minutes_difference,
+    remove_prefix,
+    remove_suffix,
     verify_date_arguments,
 )
+
+
+def test_remove_prefix():
+    """ Tests for util.remove_prefix() """
+    for original, prefix, expected_result in [
+        ("", "", ""),
+        ("", "abc", ""),
+        ("abc", "", "abc"),
+        ("   abc", "  ", " abc"),
+        ("     z  ", "   ", "  z  "),
+        ("this is useless", "this i", "s useless"),
+    ]:
+        assert remove_prefix(original, prefix) == expected_result
+
+
+def test_remove_suffix():
+    """ Tests for util.remove_suffix() """
+    for original, suffix, expected_result in [
+        ("", "", ""),
+        ("", "abc", ""),
+        ("abc", "", "abc"),
+        ("zyx   ", "  ", "zyx "),
+        ("  a     ", "   ", "  a  "),
+        ("why do we need thiiis??", " thiiis??", "why do we need"),
+    ]:
+        assert remove_suffix(original, suffix) == expected_result
+
 
 # fmt: off
 
@@ -87,6 +117,31 @@ def test_get_period():
         assert expected_result == actual_result
 
 
+def test_is_continuous_period():
+    """ Tests for util.is_continuous_period() """
+
+    continuous_periods: List[List[dt.date]] = [
+        [],
+        [dt.date(2020, 3, 1)],
+        [dt.date(2022, 2, 2), dt.date(2022, 2, 3)],
+        [dt.date(1900, 5, d) for d in range(1, 11)],
+        get_period(dt.date(1999, 11, 22), dt.date(2001, 10, 1)),
+    ]
+
+    for cont_period in continuous_periods:
+        assert is_continuous_period(cont_period)
+
+    interrupted_periods: List[List[dt.date]] = [
+        [dt.date(2022, 2, 1), dt.date(2022, 2, 3)],
+        [dt.date(1999, 12, 30), dt.date(2000, 1, 2)],
+        [dt.date(1900, 5, d) for d in range(1, 11) if d != 5],
+        list(reversed(get_period(dt.date(1999, 11, 22), dt.date(2001, 10, 1)))),
+    ]
+
+    for inter_period in interrupted_periods:
+        assert not is_continuous_period(inter_period)
+
+
 # fmt: on
 
 # Tests for the Color class
@@ -134,7 +189,7 @@ def test_printable_basic():
         assert len(processed_row) == len(pt1_rows[i])
 
 
-def printable_differing_length():
+def test_printable_differing_length():
     """ Ensure that cols of different input size are the same width after processing. """
 
     pt2: PrinTable = PrinTable()
@@ -150,7 +205,7 @@ def printable_differing_length():
             assert len("123456789") == len(col)
 
 
-def printable_color_codes():
+def test_printable_color_codes():
     """ Ensure that color codes and space characters do not influence the length calculation. """
 
     pt3: PrinTable = PrinTable()
@@ -166,22 +221,26 @@ def printable_color_codes():
             Color.color(
                 t,
                 random.choice([Color.BLUE, Color.GRAY, Color.GREEN]),
-                bg=random.choice([True, False]),
+                background=random.choice([True, False]),
             )
             for t in base_row
         ],
-        [base_row[0][0:2] + Color.color(base_row[0][2:4], Color.RED) + base_row[0][4:]]
-        + base_row[1:3]
-        + [Color.bold(t) for t in base_row[3].split(" ")],
+        [
+            base_row[0][0:2]
+            + Color.color(base_row[0][2:4], Color.RED)
+            + base_row[0][4:],
+            *base_row[1:3],
+            "".join([Color.bold(t) for t in base_row[3].split(" ")]),
+        ],
     ]:
         pt3.add_row(row)
 
     for processed_row in pt3.printable():
         for i, col in enumerate(processed_row):
-            assert len(base_row[i]) == len(col)
+            assert len(base_row[i]) == len(Color.clear(col))
 
 
-def printable_spaces_only():
+def test_printable_spaces_only():
     """ Ensure that spaces are counted correctly. """
 
     pt4: PrinTable = PrinTable()
@@ -197,3 +256,52 @@ def printable_spaces_only():
 
     for processed_row in pt4.printable():
         assert [" " * 5] * 6 == processed_row
+
+
+def test_cell_padding():
+    """ Ensure that cell padding works as intended. """
+
+    pt5: PrinTable = PrinTable(padding="  ")
+    for row in [
+        ["abc", "def", "ghi"],
+        ["", "", ""],
+        ["", "somewheeeeere", ""],
+        ["over the raiiiiiiinbow", "", ""],
+    ]:
+        pt5.add_row(row)
+
+    expected_output = [
+        "abc                       def              ghi",
+        "",
+        "                          somewheeeeere",
+        "over the raiiiiiiinbow",
+    ]
+
+    for processed_row_str, expected_str in zip(pt5.printable_str(), expected_output):
+        assert processed_row_str == expected_str
+
+    pt6: PrinTable = PrinTable(padding="     ")
+    for row in [
+        ["over", "the", "rainbow"],
+        ["so", "me", "where"],
+    ]:
+        pt6.add_row(row)
+
+    pt6.add_line("=")
+
+    for row in [
+        ["so", "me", "where"],
+        ["over", "the", "rainbow"],
+    ]:
+        pt6.add_row(row)
+
+    expected_output = [
+        "over          the          rainbow",
+        "so            me           where",
+        "==================================",
+        "so            me           where",
+        "over          the          rainbow",
+    ]
+
+    for processed_row_str, expected_str in zip(pt6.printable_str(), expected_output):
+        assert processed_row_str == expected_str

@@ -5,12 +5,19 @@ import datetime as dt
 import itertools
 import os.path
 import pathlib
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, cast
 
 import pytest
 
 import work_components.container as container
-from work_components.container import ProtocolDay, ProtocolMeta, Record
+from work_components.container import (
+    ProtocolDay,
+    ProtocolMeta,
+    Record,
+    ShadowProtocolDay,
+)
+from work_components.test_helpers import fixture_tmp_work_dao
+from work_components.work_dao import WorkDao
 
 
 def test_overlaps_False():
@@ -292,6 +299,49 @@ def test_relative_path():
             ProtocolMeta.relative_path(year=y, month=m, day=d)
 
 
+## ShadowProtocolDay ##
+
+# fmt: on
+
+
+def test_shadow_copy(tmp_work_dao: WorkDao):
+    """ Regression tests for ShadowProtocolDay.copy(other) """
+    tmp_work_dao.add_protocol_entry(dt_today(10, 0), dt_today(11, 0), "", "")
+    tmp_work_dao.add_protocol_entry(dt_today(11, 0), dt_today(11, 30), "cat", "")
+    tmp_work_dao.add_protocol_entry(dt_today(13, 0), dt_today(14, 30), "", "")
+    tmp_work_dao.add_protocol_entry(dt_today(14, 30), dt_today(14, 31), "c", "m")
+    tmp_work_dao.add_protocol_entry(dt_today(21, 19), dt_today(23, 32), "", "yep!")
+    entry_container = tmp_work_dao.get_container(dt.date.today())
+    assert len(list(entry_container.entries)) == 5
+    shadow = ShadowProtocolDay.copy(cast(ProtocolDay, entry_container))
+    for o_entry in entry_container.entries:
+        assert o_entry in shadow.entries
+    for s_entry in shadow.entries:
+        assert s_entry in entry_container.entries
+
+
+def test_shadow_overwrite(tmp_work_dao: WorkDao):
+    """ Regression tests for ShadowProtocolDay().overwrite(other) """
+    shadow = ShadowProtocolDay(dt.date.today())
+    shadow.add(Record(dt_today(4, 0), dt_today(5, 0), "a", ""))
+    shadow.add(Record(dt_today(12, 0), dt_today(12, 1), "", ""))
+    shadow.add(Record(dt_today(13, 0), dt_today(14, 0), "", ""))
+    shadow.add(Record(dt_today(14, 0), dt_today(14, 1), "c", "m"))
+    shadow.add(Record(dt_today(22, 59), dt_today(23, 59), "", ""))
+    entry_container = tmp_work_dao.get_container(dt.date.today())
+    shadow.overwrite(cast(ProtocolDay, entry_container))
+    assert len(list(entry_container.entries)) == 5
+    for o_entry in entry_container.entries:
+        assert o_entry in shadow.entries
+    for s_entry in shadow.entries:
+        assert s_entry in entry_container.entries
+
+
+# fmt: off
+
+## Module-level functions ##
+
+
 def test_sort_and_merge():
     # Corner case: Just one record
     one_record_list:List[Record] = [
@@ -423,7 +473,7 @@ def test_sort_and_merge_exception():
     ]
 
     for input_list in test_cases:
-        with pytest.raises(ValueError):
+        with pytest.raises(container.OverlapError):
             container.sort_and_merge(entries=input_list)
 
 

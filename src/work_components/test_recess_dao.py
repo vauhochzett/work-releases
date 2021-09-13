@@ -20,7 +20,7 @@ from work_components.recess_dao import (
 
 @pytest.fixture
 def tmp_recess_dao(tmp_path: pathlib.Path):
-    return RecessDao(str(tmp_path))
+    return RecessDao(tmp_path)
 
 
 def test_recess_class():
