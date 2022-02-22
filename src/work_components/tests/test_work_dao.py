@@ -2,18 +2,20 @@
 """ Unit tests for work_dao """
 
 import datetime as dt
-import pathlib
 from typing import Callable, List
 
-import pytest
+import pytest  # pylint: disable-msg=import-error
 
 from work_components.container import Record
-from work_components.test_helpers import fixture_tmp_work_dao, get_datetime_HHMM
-from work_components.work_dao import WorkDao
+from work_components.dao.core import WorkDao
+from work_components.tests.test_helpers import (  # pylint: disable-msg=unused-import
+    fixture_tmp_work_dao,
+    get_datetime_HHMM,
+)
 
 
 def test_start_stop_cancel(tmp_work_dao: WorkDao):
-    """ Basic functionality of start_run(), stop_run(), cancel_run() """
+    """Basic functionality of start_run(), stop_run(), cancel_run()"""
 
     # start and stop only work on the current date
     base_date: dt.date = dt.date.today()
@@ -61,7 +63,7 @@ def test_start_stop_cancel(tmp_work_dao: WorkDao):
 
 
 def test_add_protocol_entry_raisers(tmp_work_dao: WorkDao):
-    """ Regression tests for error handling in add_protocol_entry() """
+    """Regression tests for error handling in add_protocol_entry()"""
 
     # End time needs to be after start time
     with pytest.raises(ValueError):
@@ -125,7 +127,7 @@ def test_add_protocol_entry_raisers(tmp_work_dao: WorkDao):
 
 
 def test_add_protocol_entry(tmp_work_dao: WorkDao):
-    """ Regression tests for the functionality of add_protocol_entry() """
+    """Regression tests for the functionality of add_protocol_entry()"""
 
     add_record: Callable[
         [Record, bool], None
@@ -288,7 +290,7 @@ def test_add_protocol_entry(tmp_work_dao: WorkDao):
 
 
 def test_get_start_time(tmp_work_dao: WorkDao):
-    """ Tests for get_start_time() and run_active() """
+    """Tests for get_start_time() and run_active()"""
 
     # No run active, so we expect False / None
     assert tmp_work_dao.run_active() == False
@@ -303,7 +305,7 @@ def test_get_start_time(tmp_work_dao: WorkDao):
 
 
 def test_get_entries_has_entry(tmp_work_dao: WorkDao):
-    """ Tests for get_entries(), has_entry(), protocol_empty() """
+    """Tests for get_entries(), has_entry(), protocol_empty()"""
 
     # No entries yet...
     # ...so this should be True

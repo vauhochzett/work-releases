@@ -7,9 +7,9 @@ import random
 from collections import defaultdict
 from typing import DefaultDict, List
 
-import pytest
+import pytest  # pylint: disable-msg=import-error
 
-from work_components.recess_dao import (
+from work_components.dao.recess import (
     Holiday,
     Recess,
     RecessDao,
@@ -24,7 +24,7 @@ def tmp_recess_dao(tmp_path: pathlib.Path):
 
 
 def test_recess_class():
-    """ Regression tests for the `Recess` container. """
+    """Regression tests for the `Recess` container."""
 
     # __str__
     a_date = dt.date(2021, 8, 10)
@@ -43,7 +43,7 @@ def test_recess_class():
 
     # ReducedHourDay
     rhd = ReducedHourDay(a_date, 9000)
-    assert "2021-08-10 (9000 hours)" == rhd.print()
+    assert 9000 == rhd.hours
 
 
 def _assert_dao_is_empty(recess_dao: RecessDao):
@@ -55,7 +55,7 @@ def _assert_dao_is_empty(recess_dao: RecessDao):
 
 
 def test_recess_dao(tmp_recess_dao: RecessDao):
-    """ Regression tests for the `RecessDao` interface. """
+    """Regression tests for the `RecessDao` interface."""
 
     # Empty at the start
     _assert_dao_is_empty(tmp_recess_dao)
@@ -96,7 +96,7 @@ def test_recess_dao(tmp_recess_dao: RecessDao):
 
 
 def test_recess_dao_vacation_special_cases(tmp_recess_dao: RecessDao):
-    """ Test special cases concerning vacations, as they can vary in length and dates. """
+    """Test special cases concerning vacations, as they can vary in length and dates."""
     # Vacation covering two years
     vacation = [dt.date(2090, 12, 28) + dt.timedelta(days=x) for x in range(14)]
     tmp_recess_dao.add_vacation(vacation[0], vacation[-1])

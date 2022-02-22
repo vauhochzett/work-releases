@@ -6,7 +6,7 @@ from work_components.timestamps import date_equals
 
 
 def test_date_equals():
-    """ Regression tests for date_equals() """
+    """Regression tests for date_equals()"""
     # Same dt.date instance
     date_1 = dt.date(2000, 1, 1)
     date_2 = dt.date(2022, 2, 22)

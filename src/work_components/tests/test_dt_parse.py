@@ -5,10 +5,10 @@ import datetime as dt
 import math
 from typing import List, Tuple
 
-import pytest
+import pytest  # pylint: disable-msg=import-error
 
 import work_components.dt_parse as dtp
-from work_components.test_helpers import (
+from work_components.tests.test_helpers import (
     datetimes_are_equal,
     get_date_DD,
     get_date_DDMM,
@@ -27,22 +27,48 @@ def test_resolve_time_argument():
 
     today = dt.date.today()
     expected_result = dt.datetime.now().replace(second=0, microsecond=0)
-    actual_result_down = dtp.resolve_time_argument(
-        argument="now", baseline_date=today, rounding_mode=dtp.RoundingMode.DOWN
-    )
-    actual_result_up = dtp.resolve_time_argument(
-        argument="now", baseline_date=today, rounding_mode=dtp.RoundingMode.UP
-    )
-    actual_result_none = dtp.resolve_time_argument(
-        argument="now", baseline_date=today, rounding_mode=dtp.RoundingMode.NONE
-    )
+    actual_results_down = [
+        dtp.resolve_time_argument(argument=arg, baseline_date=today, rounding_mode=rou)
+        for arg, rou in [
+            ("now", dtp.RoundingMode.DOWN),
+            ("now-", dtp.RoundingMode.UP),
+            ("now-", dtp.RoundingMode.DOWN),
+            ("now-", dtp.RoundingMode.NONE),
+        ]
+    ]
 
-    delta = lambda e, a: math.floor((e - a) / dt.timedelta(minutes=1))
+    actual_results_up = [
+        dtp.resolve_time_argument(argument=arg, baseline_date=today, rounding_mode=rou)
+        for arg, rou in [
+            ("now", dtp.RoundingMode.UP),
+            ("now+", dtp.RoundingMode.UP),
+            ("now+", dtp.RoundingMode.DOWN),
+            ("now+", dtp.RoundingMode.NONE),
+        ]
+    ]
+
+    actual_results_none = [
+        dtp.resolve_time_argument(argument=arg, baseline_date=today, rounding_mode=rou)
+        for arg, rou in [
+            ("now", dtp.RoundingMode.NONE),
+            ("now!", dtp.RoundingMode.UP),
+            ("now!", dtp.RoundingMode.DOWN),
+            ("now!", dtp.RoundingMode.NONE),
+        ]
+    ]
+
+    def delta(expected, actual):
+        return math.floor((expected - actual) / dt.timedelta(minutes=1))
+
     # delta may be [0,  14]
-    assert delta(expected_result, actual_result_down) in range(0, 15)
+    for actual_result_down in actual_results_down:
+        assert delta(expected_result, actual_result_down) in range(0, 15)
     # delta may be [-14, 0]
-    assert delta(expected_result, actual_result_up) in range(-14, 1)
-    assert delta(expected_result, actual_result_none) == 0
+    for actual_result_up in actual_results_up:
+        assert delta(expected_result, actual_result_up) in range(-14, 1)
+    # no delta allowed
+    for actual_result_none in actual_results_none:
+        assert delta(expected_result, actual_result_none) == 0
 
     # Regression test: Ensure the rounding mode does *not* influence exact time parsing
     expected_result = get_datetime_HHMM("23:59")
@@ -58,7 +84,7 @@ def test_resolve_time_argument():
 
 
 def test_round_time_basic():
-    """ Tests for dt_parse.round_time(baseline_time, mode) """
+    """Tests for dt_parse.round_time(baseline_time, mode)"""
 
     time_norounding_1 = get_datetime_HHMM("9:15")
     time_norounding_2 = get_datetime_HHMM("15:00")
@@ -127,7 +153,7 @@ def test_round_time_basic():
 
 
 def test_round_time_buckets():
-    """ Tests for dt_parse.round_time(baseline_time, mode) varying the buckets """
+    """Tests for dt_parse.round_time(baseline_time, mode) varying the buckets"""
 
     # A few test cases with different buckets
     # fmt: off
@@ -148,7 +174,7 @@ def test_round_time_buckets():
 
 
 def test_parse_time_str():
-    """ Tests for dt_parse.parse_time_str(time_str) """
+    """Tests for dt_parse.parse_time_str(time_str)"""
 
     # given_str, expected_result
     # fmt: off
@@ -174,7 +200,7 @@ def test_parse_time_str():
 
 
 def test_parse_time_period_str():
-    """ Tests for dt_parse.parse_time_period_str(period_str) """
+    """Tests for dt_parse.parse_time_period_str(period_str)"""
 
     # given_str, expected_result
     # fmt: off
@@ -215,31 +241,39 @@ def test_resolve_date_argument():
         assert expected_result == actual_result
 
 
-def test_resolve_day_argument_raising():
-    """ Tests for the day argument parser. """
+def test_resolve_day_argument():
+    """Tests for the day argument parser."""
 
-    day_names: List[str] = [
+    day_names_unique_prefix: List[str] = [
         "monday",
-        "tuesday",
         "wednesday",
-        "thursday",
         "friday",
+    ]
+
+    day_names_shared_prefix: List[str] = [
+        "tuesday",
+        "thursday",
         "saturday",
         "sunday",
     ]
-    for day_name in day_names:
-        for end_idx in range(1, len(day_name)):
-            prefix: str = day_name[0:end_idx]
-            # Should *not* raise
-            dtp.resolve_day_argument(argument=prefix)
 
-    for non_match in ["", "day", "ues", "y"]:
+    for min_prefix_len, day_names in [
+        (1, day_names_unique_prefix),  # 1 letter is enough for unique prefix
+        (2, day_names_shared_prefix),  # share first letter with 1 other day
+    ]:
+        for day_name in day_names:
+            for end_idx in range(min_prefix_len, len(day_name)):
+                prefix: str = day_name[0:end_idx]
+                # Should *not* raise
+                dtp.resolve_day_argument(argument=prefix)
+
+    for non_match in ["", "day", "ues", "y", "s", "t"]:
         with pytest.raises(ValueError):
             dtp.resolve_day_argument(argument=non_match)
 
 
 def test_parse_date_str():
-    """ Tests for dt_parse.parse_date_str(date_str) """
+    """Tests for dt_parse.parse_date_str(date_str)"""
 
     # given_str, expected_result
     # fmt: off

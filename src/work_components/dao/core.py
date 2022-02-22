@@ -3,19 +3,19 @@
 """ The DAO for the work module. """
 
 import datetime as dt
+import json
 import pathlib
-import re
 import zlib
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
+from work_components import migrate
 from work_components.consts import (
     DATETIME_FORMAT,
-    INFO_FILE_CONTENT,
     INFO_FILE_NAME,
-    INFO_FILE_PATTERN,
     PROTOCOL_DIRECTORY_NAME,
-    PROTOCOL_VERSION,
+    RECORDS_VERSION,
     RUN_FILE_NAME,
+    VERSION,
 )
 from work_components.container import (
     Protocol,
@@ -27,7 +27,7 @@ from work_components.container import (
 
 
 class WorkDao:
-    """ DAO for the work directory and its children. """
+    """DAO for the work directory and its children."""
 
     # work_directory        self.work_directory
     # |- info.winf          self.info_file
@@ -42,7 +42,9 @@ class WorkDao:
     # (see work_components/consts.py)
     def __init__(self, work_directory: pathlib.Path):
         self.work_directory: pathlib.Path = work_directory
-        self.info_file: pathlib.Path = self.work_directory.joinpath(INFO_FILE_NAME)
+        self.info_file: WorkDao.InfoFileDao = WorkDao.InfoFileDao(
+            self.work_directory.joinpath(INFO_FILE_NAME)
+        )
         self.run_file: WorkDao.RunFileDao = WorkDao.RunFileDao(
             self.work_directory.joinpath(RUN_FILE_NAME)
         )
@@ -56,7 +58,7 @@ class WorkDao:
     ### Interface ###
 
     def start_run(self, start_time: dt.datetime, force: bool = False) -> None:
-        """ Start a run at the given time. Raises on invalid operation. """
+        """Start a run at the given time. Raises on invalid operation."""
 
         if not force and self.run_file.exists():
             raise IOError(
@@ -66,7 +68,7 @@ class WorkDao:
         self.run_file.write(start_time)
 
     def stop_run(self, end_time: dt.datetime, category: str, message: str) -> None:
-        """ Stop a run at the given time. Raises on invalid operation. """
+        """Stop a run at the given time. Raises on invalid operation."""
 
         start_time = self.get_start_time()
         if start_time is None:
@@ -116,11 +118,11 @@ class WorkDao:
         self.update_info_file()
 
     def cancel_run(self) -> None:
-        """ Cancel any currently active run. """
+        """Cancel any currently active run."""
         self.run_file.unlink()
 
     def run_active(self) -> bool:
-        """ Convenience function to check if a run is active. """
+        """Convenience function to check if a run is active."""
         return self.get_start_time() is not None
 
     def get_start_time(self) -> Optional[dt.datetime]:
@@ -136,7 +138,7 @@ class WorkDao:
         return self.run_file.read()
 
     def has_entry(self, start_time: dt.datetime, end_time: dt.datetime = None) -> bool:
-        """ Check whether an existing entry overlaps the given time. """
+        """Check whether an existing entry overlaps the given time."""
 
         # Minimum run length: 1 minute
         end_time = end_time or start_time + dt.timedelta(minutes=1)
@@ -198,11 +200,11 @@ class WorkDao:
         return list(entries_container.entries)
 
     def get_container(self, date: dt.date) -> ProtocolMeta:
-        """ Load a ProtocolMeta interface to the entries. """
+        """Load a ProtocolMeta interface to the entries."""
         return self._load_protocol_date(date)
 
     def protocol_empty(self) -> bool:
-        """ Fast check if the protocol is empty. """
+        """Fast check if the protocol is empty."""
         if not self.records_directory.exists():
             return True
         protocol: Protocol = self._load_protocol()
@@ -218,76 +220,51 @@ class WorkDao:
 
         protocol: Protocol = self._load_protocol()
         protocols_exist: bool = not protocol.empty
-        protocol_info_exists: bool = self.info_file.exists()
+        protocol_info_exists: bool = self.info_file.file.exists()
 
         # If no protocols and no info file exist, they can be created safely.
         if not protocols_exist and not protocol_info_exists:
             return
 
         # If just one exists, something has gone wrong.
-        if protocols_exist ^ protocol_info_exists:
+        if not protocol_info_exists:
             raise IOError(
-                "A required file is missing! (Either the protocol or the protocol "
-                "info file does not exist.)"
+                "Work info file not found! If you moved to a new computer, "
+                'reinitialize it by running "work rehash", then try again.'
+            )
+        if not protocols_exist:
+            raise IOError(
+                "Work info file found, but records directory is empty! "
+                "Did you accidentally delete your records? To reinitialize, "
+                "delete the working directory and try again."
             )
 
-        ifile_protocol_version: int
-        ifile_protocol_checksum: int
-        ifile_protocol_version, _, ifile_protocol_checksum = self._parse_info_file()
+        self.info_file.load()
 
         # Version as expected?
-        if ifile_protocol_version != PROTOCOL_VERSION:
+        if self.info_file.records_version != RECORDS_VERSION:
             raise IOError(
-                "Unexpected protocol version {}, expected {}".format(
-                    ifile_protocol_version, PROTOCOL_VERSION
+                "Unexpected records version {}, expected {}".format(
+                    self.info_file.records_version, RECORDS_VERSION
                 )
             )
         # Checksum matches?
         protocol_checksum: int = self._get_protocol_checksum()
-        if ifile_protocol_checksum != protocol_checksum:
+        if self.info_file.checksum != protocol_checksum:
             raise IOError(
                 "The info file contains a checksum that does not correspond to the "
-                "actual protocol file."
+                "records stored on disk, e.g. because they were manually edited. To "
+                'accept these changes, run "work rehash", then try again.'
             )
 
-    def _parse_info_file(self) -> Tuple[int, dt.datetime, int]:
-        """ Parse and return info file fields. """
-
-        with self.info_file.open(mode="r") as info_file:
-            info_file_content: str = info_file.read()
-            info_file_split: List[str] = info_file_content.split("/")
-            info_file_match = re.fullmatch(INFO_FILE_PATTERN, info_file_content)
-
-        if not len(info_file_split) == 4 or not info_file_match:
-            raise IOError(f"Invalid info file at {self.info_file.resolve()}")
-
-        parsed_version: int = int(info_file_match.group(1))
-        parsed_edit_date: dt.datetime = dt.datetime.strptime(
-            info_file_match.group(2), DATETIME_FORMAT
-        )
-        parsed_checksum: int = int(info_file_match.group(3))
-
-        return parsed_version, parsed_edit_date, parsed_checksum
-
     def update_info_file(self) -> None:
-        """ Update the info file with the current time and a new protocol checksum. """
-
-        content = INFO_FILE_CONTENT.format(
-            PROTOCOL_VERSION,
-            dt.datetime.now().strftime(DATETIME_FORMAT),
-            self._get_protocol_checksum(),
-        )
-
-        if not re.fullmatch(INFO_FILE_PATTERN, content):
-            raise RuntimeError("Info file generation produced erroneous output...")
-
-        with self.info_file.open(mode="w") as info_file:
-            info_file.write(content)
+        """Update the info file with the current time and a new protocol checksum."""
+        self.info_file.update(self._get_protocol_checksum())
 
     ### File I/O ###
 
     def _get_protocol_checksum(self) -> int:
-        """ Return an Adler-32 checksum representing the protocol. """
+        """Return an Adler-32 checksum representing the protocol."""
 
         content: List[str] = []
         protocol: Protocol = self._load_protocol()
@@ -303,18 +280,18 @@ class WorkDao:
     ### Protocol access (high level) ###
 
     def _load_protocol(self) -> Protocol:
-        """ Load Protocol (lazily). """
+        """Load Protocol (lazily)."""
         return Protocol(directory=self.records_directory)
 
     def _load_protocol_date(self, date: dt.date) -> ProtocolDay:
-        """ Load protocol for the given date (lazily). """
+        """Load protocol for the given date (lazily)."""
         return ProtocolDay(
             date=date,
             root_directory=self.records_directory,
         )
 
     def _load_protocol_range(self, r_start: dt.date, r_end: dt.date) -> ProtocolMeta:
-        """ Load protocol for the given range (lazily). """
+        """Load protocol for the given range (lazily)."""
         return ProtocolRange(
             first=r_start,
             last=r_end,
@@ -324,7 +301,7 @@ class WorkDao:
     ### File system I/O (low level) ###
 
     def _ensure_work_dir_exists(self) -> None:
-        """ Ensure the work and protocol directories exist and create it if it doesn't. """
+        """Ensure the work and protocol directories exist and create it if it doesn't."""
 
         directory: pathlib.Path
         for directory in [self.work_directory, self.records_directory]:
@@ -340,28 +317,77 @@ class WorkDao:
 
     ### Low level classes ###
 
+    class InfoFileDao:
+        """DAO for the info file. Used for grouping of functionality."""
+
+        def __init__(self, file: pathlib.Path) -> None:
+            self.file: pathlib.Path = file
+            self.program_version: str = VERSION
+            self.records_version: int = RECORDS_VERSION
+            self.checksum: int = 0
+
+            if self.file.exists():
+                self.load()
+
+        def load(self) -> None:
+            """Load and store info file contents."""
+
+            with self.file.open(mode="r") as info_file:
+                try:
+                    info_file_content = json.load(info_file)
+                except json.JSONDecodeError as json_err:
+                    if migrate.upgrade_info_file(info_file, self.update):
+                        return self.load()
+                    raise IOError(
+                        f"Invalid info file at {self.file.resolve()}"
+                    ) from json_err
+
+            self.program_version = info_file_content["program version"]
+            self.records_version = info_file_content["records format version"]
+            self.checksum = info_file_content["checksum"]
+
+        def write(self) -> None:
+            """Write info file content to disk. Only changes 'last update' field."""
+            info_file_content: Dict = {
+                "program version": self.program_version,
+                "records format version": self.records_version,
+                "last update": dt.datetime.now().strftime(DATETIME_FORMAT),
+                "checksum": self.checksum,
+            }
+
+            with self.file.open(mode="w") as info_file:
+                json.dump(info_file_content, info_file, indent="\t")
+
+        def update(self, protocol_checksum: int) -> None:
+            """Update versions and protocol checksum and write to disk."""
+
+            self.program_version = VERSION
+            self.records_version = RECORDS_VERSION
+            self.checksum = protocol_checksum
+            self.write()
+
     class RunFileDao:
-        """ DAO for the run file, useful for caching. """
+        """DAO for the run file, useful for caching."""
 
         def __init__(self, file: pathlib.Path) -> None:
             self.file: pathlib.Path = file
             self.cache: Optional[dt.datetime] = None
 
         def exists(self) -> bool:
-            """ Direct interface to file.exists() """
+            """Direct interface to file.exists()"""
             return self.file.exists()
 
         def resolve(self) -> pathlib.Path:
-            """ Direct interface to file.resolve() """
+            """Direct interface to file.resolve()"""
             return self.file.resolve()
 
         def unlink(self) -> None:
-            """ Direct interface to file.unlink() """
+            """Direct interface to file.unlink()"""
             self.file.unlink()
             self.cache = None
 
         def write(self, start_time: dt.datetime) -> None:
-            """ Wrapper for file.open() and handler.write() """
+            """Wrapper for file.open() and handler.write()"""
             with self.file.open(mode="w") as run_file_h:
                 run_file_h.write(start_time.strftime(DATETIME_FORMAT))
             self.cache = start_time

@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-""" Unit tests for util.py """
+"""Unit tests for util.py"""
 
 import datetime as dt
 import random
 from typing import List, Tuple
 
-import pytest
+import pytest  # pylint: disable-msg=import-error
 
 from work_components.util import (
     Color,
     PrinTable,
+    adjacent_dates,
+    continuous_periods,
     get_period,
     is_continuous_period,
     minutes_difference,
@@ -20,7 +22,7 @@ from work_components.util import (
 
 
 def test_remove_prefix():
-    """ Tests for util.remove_prefix() """
+    """Tests for util.remove_prefix()"""
     for original, prefix, expected_result in [
         ("", "", ""),
         ("", "abc", ""),
@@ -33,7 +35,7 @@ def test_remove_prefix():
 
 
 def test_remove_suffix():
-    """ Tests for util.remove_suffix() """
+    """Tests for util.remove_suffix()"""
     for original, suffix, expected_result in [
         ("", "", ""),
         ("", "abc", ""),
@@ -49,7 +51,7 @@ def test_remove_suffix():
 
 
 def test_verify_date_arguments():
-    """ Tests for util.verify_date_arguments() """
+    """Tests for util.verify_date_arguments()"""
     for y, m, d in [
         (2020, None, None),
         (2000,   10, None),
@@ -77,7 +79,7 @@ def test_verify_date_arguments():
             verify_date_arguments(year=u, month=v, day=w)
 
 def test_minutes_difference():
-    """ Tests for util.minutes_difference() """
+    """Tests for util.minutes_difference()"""
     times_offsets: List[Tuple[dt.datetime, float]] = [
         (dt.datetime(2021,  3,  9, 23, 16),         23.5),
         (dt.datetime(2021, 12, 24, 18,  1),          4),
@@ -95,32 +97,56 @@ def test_minutes_difference():
         assert expected_diff == actual_diff
 
 
-def test_get_period():
-    """ Tests for util.get_period() """
+# fmt: on
 
-    test_cases:List[Tuple[dt.date, dt.date, List[dt.date]]] = [
-        (dt.date(2018, 5, 28), dt.date(2018, 6, 3),
-            [dt.date(2018, m, d) for d, m in zip([28, 29, 30, 31, 1, 2, 3], [5] * 4 + [6] * 3)]),
-        (dt.date(2001, 12, 30), dt.date(2002, 2, 1),
+
+def test_get_period():
+    """Tests for util.get_period()"""
+
+    test_cases: List[Tuple[dt.date, dt.date, List[dt.date]]] = [
+        (
+            dt.date(2018, 5, 28),
+            dt.date(2018, 6, 3),
+            [
+                dt.date(2018, m, d)
+                for d, m in zip([28, 29, 30, 31, 1, 2, 3], [5] * 4 + [6] * 3)
+            ],
+        ),
+        (
+            dt.date(2001, 12, 30),
+            dt.date(2002, 2, 1),
             [dt.date(2001, 12, 30), dt.date(2001, 12, 31)]
             + [dt.date(2002, 1, d) for d in range(1, 32)]
-            + [dt.date(2002, 2, 1)]),
+            + [dt.date(2002, 2, 1)],
+        ),
         # Corner case: Single day
         (dt.date(2100, 1, 31), dt.date(2100, 1, 31), [dt.date(2100, 1, 31)]),
-        # Corner case: Negative period (should be equivalent)
-        (dt.date(2099, 4, 30), dt.date(2099, 4, 26),
-            [dt.date(2099, 4, d) for d in range(26, 31)]),
+        # Same date is allowed
+        (dt.date(2022, 12, 10), dt.date(2022, 12, 10), [dt.date(2022, 12, 10)]),
     ]
 
     for input_start, input_end, expected_result in test_cases:
         actual_result = get_period(period_start=input_start, period_end=input_end)
         assert expected_result == actual_result
 
+    # Start must be >= end
+    with pytest.raises(ValueError):
+        get_period(dt.date(2022, 12, 10), dt.date(2022, 12, 9))
+
+
+def test_adjacent():
+    """Tests for util.adjacent_dates()"""
+    assert adjacent_dates(dt.date(2020, 3, 2), dt.date(2020, 3, 3))
+    assert adjacent_dates(dt.date(2019, 12, 31), dt.date(2020, 1, 1))
+    assert adjacent_dates(dt.date(2025, 5, 31), dt.date(2025, 6, 1))
+    assert not adjacent_dates(dt.date(2021, 2, 2), dt.date(2022, 2, 3))
+    assert not adjacent_dates(dt.date(2015, 1, 1), dt.date(2016, 1, 1))
+
 
 def test_is_continuous_period():
-    """ Tests for util.is_continuous_period() """
+    """Tests for util.is_continuous_period()"""
 
-    continuous_periods: List[List[dt.date]] = [
+    fully_continuous: List[List[dt.date]] = [
         [],
         [dt.date(2020, 3, 1)],
         [dt.date(2022, 2, 2), dt.date(2022, 2, 3)],
@@ -128,7 +154,7 @@ def test_is_continuous_period():
         get_period(dt.date(1999, 11, 22), dt.date(2001, 10, 1)),
     ]
 
-    for cont_period in continuous_periods:
+    for cont_period in fully_continuous:
         assert is_continuous_period(cont_period)
 
     interrupted_periods: List[List[dt.date]] = [
@@ -142,19 +168,60 @@ def test_is_continuous_period():
         assert not is_continuous_period(inter_period)
 
 
-# fmt: on
+def test_continous_periods():
+    """Tests for util.continuous_periods()"""
+
+    inputs_and_expecteds: List[Tuple[List[dt.date], List[List[dt.date]]]] = [
+        ([], [[]]),  # empty list
+        ([date_1 := dt.date(2001, 5, 30)], [[date_1]]),  # single-element list
+        (  # Base case: a single, continuous period
+            dates_2 := [
+                dt.date(2020, 10, 12),
+                dt.date(2020, 10, 13),
+                dt.date(2020, 10, 14),
+            ],
+            [dates_2],
+        ),
+        (  # Input list should not be sorted, meaning we expect two periods here.
+            (dates_3_1 := [dt.date(2020, 12, 14)])
+            + (
+                dates_3_2 := [
+                    dt.date(2020, 12, 12),
+                    dt.date(2020, 12, 13),
+                ]
+            ),
+            [dates_3_1, dates_3_2],
+        ),
+        (  # Three single-date periods (a.k.a. no continuous period)
+            dates_4 := [
+                dt.date(2023, 1, 15),
+                dt.date(2023, 2, 15),
+                dt.date(2023, 3, 15),
+            ],
+            list(map(lambda d: [d], dates_4)),
+        ),
+        (
+            (dates_5_1 := [dt.date(2022, 7, 16), dt.date(2022, 7, 17)])
+            + (dates_5_2 := [dt.date(2022, 7, 19)]),
+            [dates_5_1, dates_5_2],
+        ),
+    ]
+
+    for given, expected in inputs_and_expecteds:
+        assert continuous_periods(given) == expected
+
 
 # Tests for the Color class
 
 
 def test_color_regression():
-    """ Ensure the expected result for happy cases. """
+    """Ensure the expected result for happy cases."""
     assert "\x1b[38;5;27mbla\x1b[0m" == Color.color("bla", Color.BLUE)
     assert "\x1b[48;5;242m  \x1b[0m" == Color.color("  ", Color.GRAY, True)
 
 
 def test_color_clear():
-    """ Test clearing of color codes for difficult cases. """
+    """Test clearing of color codes for difficult cases."""
     assert "bla" == Color.clear("\x1b[38;5;27mbla\x1b[0m")
     assert "" == Color.clear("\x1b[48;5;242m\x1b[0m")
     assert "      " == Color.clear(
@@ -170,7 +237,7 @@ def test_color_clear():
 
 
 def test_printable_basic():
-    """ Ensure that rows do not grow in size. """
+    """Ensure that rows do not grow in size."""
 
     pt1: PrinTable = PrinTable()
     pt1_rows: List[List[str]] = [
@@ -190,7 +257,7 @@ def test_printable_basic():
 
 
 def test_printable_differing_length():
-    """ Ensure that cols of different input size are the same width after processing. """
+    """Ensure that cols of different input size are the same width after processing."""
 
     pt2: PrinTable = PrinTable()
     for row in [
@@ -206,7 +273,7 @@ def test_printable_differing_length():
 
 
 def test_printable_color_codes():
-    """ Ensure that color codes and space characters do not influence the length calculation. """
+    """Ensure that color codes and space characters do not influence the length calculation."""
 
     pt3: PrinTable = PrinTable()
     base_row: List[str] = [
@@ -241,7 +308,7 @@ def test_printable_color_codes():
 
 
 def test_printable_spaces_only():
-    """ Ensure that spaces are counted correctly. """
+    """Ensure that spaces are counted correctly."""
 
     pt4: PrinTable = PrinTable()
     for row in [
@@ -259,7 +326,7 @@ def test_printable_spaces_only():
 
 
 def test_cell_padding():
-    """ Ensure that cell padding works as intended. """
+    """Ensure that cell padding works as intended."""
 
     pt5: PrinTable = PrinTable(padding="  ")
     for row in [

@@ -1,7 +1,14 @@
 {
     "python.pythonPath": "/usr/bin/python",
+    "python.linting.enabled": true,
+    "python.linting.prospectorEnabled": false,
     "python.linting.pylintEnabled": true,
     "python.linting.mypyEnabled": true,
-    "python.linting.enabled": true,
     "python.formatting.provider": "black",
+
+    "python.formatting.blackPath": "${env.HOME}/.local/bin/black",
+    "python.sortImports.path": "${env.HOME}/.local/bin/isort",
+    "python.linting.prospectorPath": "${env.HOME}/.local/bin/prospector",
+    "python.linting.pylintPath": "${env.HOME}/.local/bin/pylint",
+    "python.linting.mypyPath": "${env.HOME}/.local/bin/mypy",
 }

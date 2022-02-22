@@ -7,9 +7,9 @@ import datetime as dt
 import pathlib
 from types import SimpleNamespace
 
-import pytest
+import pytest  # pylint: disable-msg=import-error
 
-from work_components.work_dao import WorkDao
+from work_components.dao.core import WorkDao
 
 ## Fixtures ##
 

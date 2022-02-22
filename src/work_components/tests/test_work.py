@@ -11,25 +11,25 @@ import unittest
 from types import SimpleNamespace
 from typing import List, Set, Tuple
 
-import pytest
+import pytest  # pylint: disable-msg=import-error
 
 from work import InvalidOperationWarning, Work
-from work_components.arguments import ADD_NAME, START_NAME, STOP_NAME, SWITCH_NAMES
+from work_components.arguments import ADD_NAME, START_NAME, STOP_NAME, SWITCH_NAME
 from work_components.container import Record
-from work_components.test_helpers import datetimes_are_equal, get_datetime_HHMM
+from work_components.tests.test_helpers import datetimes_are_equal, get_datetime_HHMM
 
 TIME_FORMATTER = lambda t: t.strftime("%H:%M (%d.%m.%Y)")
 
 START = START_NAME
 STOP = STOP_NAME
-SWITCH = SWITCH_NAMES[0]
+SWITCH = SWITCH_NAME
 ADD = ADD_NAME
 
 
 @pytest.fixture
 def tmp_work(tmp_path: pathlib.Path) -> Work:
     work = Work()
-    work._reinit(base_dir=tmp_path)
+    work._connect(base_dir=tmp_path)
     return work
 
 
@@ -104,7 +104,7 @@ def test_get_selected_date(tmp_work: Work):
 
 
 def test_get_selected_period(tmp_work: Work):
-    """ Tests for the get_selected_period argument unpacker """
+    """Tests for the get_selected_period argument unpacker"""
 
     # --since
     for arg in ["01.01.", dt.date.today().strftime("10.02.%y")]:
@@ -136,7 +136,7 @@ def test_get_selected_period(tmp_work: Work):
 
 
 def test_can_i_add_this_stateless(tmp_work: Work):
-    """ Stateless checks for Work()._can_i_add_this(start, end) """
+    """Stateless checks for Work()._can_i_add_this(start, end)"""
 
     # a) Dates the same / different
 
@@ -163,7 +163,7 @@ def test_can_i_add_this_stateless(tmp_work: Work):
 
 
 def test_can_i_add_this_stateful(tmp_work: Work):
-    """ Stateful checks for Work()._can_i_add_this(start, end) """
+    """Stateful checks for Work()._can_i_add_this(start, end)"""
 
     # Has / does not have entry
 
@@ -187,7 +187,7 @@ def test_can_i_add_this_stateful(tmp_work: Work):
 
 
 def test_date_buckets_invariant():
-    """ Regression tests for Work().DateBuckets() ctor """
+    """Regression tests for Work().DateBuckets() ctor"""
     # Should not raise
     Work.DateBuckets([dt.date(2019, 3, i) for i in range(5, 15)])
     Work.DateBuckets([dt.date(2024, 9, 1) + dt.timedelta(days=i) for i in range(200)])
@@ -199,7 +199,7 @@ def test_date_buckets_invariant():
 
 
 def test_date_buckets_to_selector():
-    """ Regression tests for Work().DateBuckets().to_selector """
+    """Regression tests for Work().DateBuckets().to_selector"""
     buckets_week = Work.DateBuckets([dt.date(2022, 2, i) for i in range(7, 14)])
     buckets_month = Work.DateBuckets([dt.date(2010, 10, i) for i in range(1, 32)])
     buckets_year = Work.DateBuckets(
@@ -212,7 +212,7 @@ def test_date_buckets_to_selector():
 
 
 def test_date_buckets_date_format():
-    """ Regression tests for Work().DateBuckets().date_format """
+    """Regression tests for Work().DateBuckets().date_format"""
     buckets_single_year = Work.DateBuckets([dt.date(2022, 2, i) for i in range(1, 20)])
     buckets_multi_year_short = Work.DateBuckets(
         [dt.date(2021, 12, 31), dt.date(2022, 1, 1)]
@@ -226,7 +226,7 @@ def test_date_buckets_date_format():
 
 
 def test_date_buckets_descriptor():
-    """ Regression tests for Work().DateBuckets().descriptor() """
+    """Regression tests for Work().DateBuckets().descriptor()"""
     buckets_days = Work.DateBuckets([dt.date(2019, 4, i) for i in range(1, 8)])
     buckets_weeks = Work.DateBuckets([dt.date(2021, 11, i) for i in range(1, 31)])
     buckets_months = Work.DateBuckets(
@@ -254,7 +254,7 @@ def test_date_buckets_descriptor():
 
 
 def test_get_index_selection(tmp_work: Work):
-    """ Regression tests for Work()._get_index_selection() """
+    """Regression tests for Work()._get_index_selection()"""
 
     test_case = unittest.TestCase()
     # If the user enters nothing (case 1), this is handled by the caller
@@ -300,7 +300,7 @@ def test_get_index_selection(tmp_work: Work):
 
 
 def test_minutes_worked(tmp_work: Work):
-    """ Regression tests for Work()._minutes_worked() """
+    """Regression tests for Work()._minutes_worked()"""
 
     input_records: List[Record] = [
         Record(start=get_datetime_HHMM("10:00"), end=get_datetime_HHMM("12:00")),
@@ -320,7 +320,7 @@ def test_minutes_worked(tmp_work: Work):
 
 
 def test_total_pauses(tmp_work: Work):
-    """ Tests for Work()._total_pauses() """
+    """Tests for Work()._total_pauses()"""
 
     input_records: List[Record] = [
         Record(start=get_datetime_HHMM("1:00"), end=get_datetime_HHMM("9:00")),
@@ -342,7 +342,7 @@ def test_total_pauses(tmp_work: Work):
 
 
 def test_timedelta_str(tmp_work: Work):
-    """ Regression tests for Work()._timedelta_str(minutes) """
+    """Regression tests for Work()._timedelta_str(minutes)"""
 
     fmt_one = "{} {}".format
     fmt_h_m = "{} h {} m".format
@@ -380,7 +380,7 @@ def test_timedelta_str(tmp_work: Work):
 
 
 def test_timedelta_str_signed(tmp_work: Work):
-    """ Regression tests for Work()._timedelta_str(minutes) """
+    """Regression tests for Work()._timedelta_str(minutes)"""
 
     MINUS = "-"
     PLUS = "+"
@@ -401,7 +401,7 @@ def test_timedelta_str_signed(tmp_work: Work):
 
 
 def test_dt_now_stripped(tmp_work: Work):
-    """ Regression tests for Work()._dt_now_stripped() """
+    """Regression tests for Work()._dt_now_stripped()"""
 
     result: dt.datetime = tmp_work._dt_now_stripped()
     now: dt.datetime = dt.datetime.now()
@@ -412,7 +412,7 @@ def test_dt_now_stripped(tmp_work: Work):
 
 
 def test_containing_week(tmp_work: Work):
-    """ Tests for Work()._containing_week() """
+    """Tests for Work()._containing_week()"""
 
     today: dt.date = dt.date.today()
     monday: dt.date = today - dt.timedelta(days=today.weekday())
@@ -431,7 +431,7 @@ def test_containing_week(tmp_work: Work):
 
 
 def test_containing_month(tmp_work: Work):
-    """ Tests for Work()._containing_month() """
+    """Tests for Work()._containing_month()"""
 
     test_cases: List[Tuple[dt.date, List[dt.date]]] = [
         (dt.date(2019, 2, 12), [dt.date(2019, 2, d) for d in range(1, 29)]),

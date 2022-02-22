@@ -7,7 +7,7 @@ import os.path
 import pathlib
 from typing import List, Optional, Tuple, cast
 
-import pytest
+import pytest  # pylint: disable-msg=import-error
 
 import work_components.container as container
 from work_components.container import (
@@ -16,12 +16,14 @@ from work_components.container import (
     Record,
     ShadowProtocolDay,
 )
-from work_components.test_helpers import fixture_tmp_work_dao
-from work_components.work_dao import WorkDao
+from work_components.dao.core import WorkDao
+from work_components.tests.test_helpers import (  # pylint: disable-msg=unused-import
+    fixture_tmp_work_dao,
+)
 
 
 def test_overlaps_False():
-    """ Tests for Record().overlaps() in case it's False. """
+    """Tests for Record().overlaps() in case it's False."""
 
     # False 1) Apart from each other
     records_apart: List[Record] = [
@@ -69,7 +71,7 @@ def test_overlaps_False():
 
 
 def test_overlaps_True():
-    """ Tests for Record().overlaps() in case it's True. """
+    """Tests for Record().overlaps() in case it's True."""
 
     # True 1) Overlaps self
     record: Record = Record(dt_today(8, 0), dt_today(8, 1))
@@ -103,7 +105,7 @@ def test_overlaps_True():
 
 
 def test_touches_False():
-    """ Tests for Record().touches() in case it's False. """
+    """Tests for Record().touches() in case it's False."""
 
     # False 1) Apart
     records_apart: List[Record] = [
@@ -135,7 +137,7 @@ def test_touches_False():
 
 
 def test_touches_True():
-    """ Tests for Record().touches() in case it's True. """
+    """Tests for Record().touches() in case it's True."""
     records_touching: List[Record] = [
         Record(dt_today(8, 0), dt_today(9, 0)),
         Record(dt_today(9, 0), dt_today(10, 0)),
@@ -305,7 +307,7 @@ def test_relative_path():
 
 
 def test_shadow_copy(tmp_work_dao: WorkDao):
-    """ Regression tests for ShadowProtocolDay.copy(other) """
+    """Regression tests for ShadowProtocolDay.copy(other)"""
     tmp_work_dao.add_protocol_entry(dt_today(10, 0), dt_today(11, 0), "", "")
     tmp_work_dao.add_protocol_entry(dt_today(11, 0), dt_today(11, 30), "cat", "")
     tmp_work_dao.add_protocol_entry(dt_today(13, 0), dt_today(14, 30), "", "")
@@ -321,7 +323,7 @@ def test_shadow_copy(tmp_work_dao: WorkDao):
 
 
 def test_shadow_overwrite(tmp_work_dao: WorkDao):
-    """ Regression tests for ShadowProtocolDay().overwrite(other) """
+    """Regression tests for ShadowProtocolDay().overwrite(other)"""
     shadow = ShadowProtocolDay(dt.date.today())
     shadow.add(Record(dt_today(4, 0), dt_today(5, 0), "a", ""))
     shadow.add(Record(dt_today(12, 0), dt_today(12, 1), "", ""))
@@ -486,7 +488,7 @@ def dt_today(hour: int, minute: int) -> dt.datetime:
 
 
 def test_file_parsing_valid(tmp_path: pathlib.Path):
-    """ Regression tests for exemplary valid file contents. """
+    """Regression tests for exemplary valid file contents."""
 
     valid_file_1: List[str] = [
         "2021-08-30 10:00,2021-08-30 11:00,,\n",
@@ -513,7 +515,7 @@ def test_file_parsing_valid(tmp_path: pathlib.Path):
 
 
 def test_file_parsing_valid_detailed(tmp_path: pathlib.Path):
-    """ Verify that the file parsing does not ignore or wrongly parse special cases. """
+    """Verify that the file parsing does not ignore or wrongly parse special cases."""
 
     # Entries do not need to be sorted
     vday_unsorted: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
@@ -549,7 +551,7 @@ def test_file_parsing_valid_detailed(tmp_path: pathlib.Path):
 
 
 def test_file_parsing_empty_files(tmp_path: pathlib.Path):
-    """ Ensure raising on empty files. """
+    """Ensure raising on empty files."""
 
     iday_empty_0: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
         root=tmp_path, date=dt.date(2019, 1, 2), contents=[]
@@ -564,7 +566,7 @@ def test_file_parsing_empty_files(tmp_path: pathlib.Path):
 
 
 def test_file_parsing_invalid_start_after_end(tmp_path: pathlib.Path):
-    """ Ensure raising on files where a record start lies after the end. """
+    """Ensure raising on files where a record start lies after the end."""
 
     invalid_sae_0: List[str] = [
         "2022-10-14 11:00,2022-10-14 10:00,,\n",  # start after end
@@ -591,7 +593,7 @@ def test_file_parsing_invalid_start_after_end(tmp_path: pathlib.Path):
 
 
 def test_file_parsing_invalid_dates(tmp_path: pathlib.Path):
-    """ Ensure raising on files where a date is invalid. """
+    """Ensure raising on files where a date is invalid."""
 
     invalid_date_0: List[str] = [
         "2000-01-01 09:30,2000-01-01 11:00,could it be?,\n",
@@ -625,7 +627,7 @@ def test_file_parsing_invalid_dates(tmp_path: pathlib.Path):
 
 
 def test_file_parsing_corrupt_file(tmp_path: pathlib.Path):
-    """ Ensure raising on files where a file is corrupted. """
+    """Ensure raising on files where a file is corrupted."""
 
     iday_corrupt_0: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
         root=tmp_path, date=dt.date(2022, 10, 20), contents=["\n"]  # completely empty
@@ -703,7 +705,7 @@ def test_file_parsing_invalid_or_missing_dates(tmp_path: pathlib.Path):
 def _create_protocol_day_and_its_path_and_contents(
     root: pathlib.Path, date: dt.date, contents: List[str]
 ) -> ProtocolDay:
-    """ Create instance, ensure its path exists, write to the file. """
+    """Create instance, ensure its path exists, write to the file."""
     p_day: ProtocolDay = ProtocolDay(
         root_directory=root,
         date=date,
@@ -712,7 +714,7 @@ def _create_protocol_day_and_its_path_and_contents(
     p_day.path.parent.mkdir(parents=True, exist_ok=True)
     if p_day.path.exists():
         raise RuntimeError("Caution: You wanted to create the same file twice!")
-    with open(p_day.path, "w") as p_file:
+    with open(p_day.path, "w", encoding="utf-8") as p_file:
         p_file.writelines(contents)
 
     return p_day

@@ -1,0 +1,3 @@
+#!/usr/bin/env fish
+
+python3 -W default -m pdb -c continue work.py -d $argv

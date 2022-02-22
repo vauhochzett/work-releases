@@ -4,5 +4,3 @@ if ! python check_versions.py; then
 fi
 
 poetry install && poetry build
-
-pyinstaller src/work.py -F

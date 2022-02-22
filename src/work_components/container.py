@@ -12,7 +12,7 @@ import shutil
 import tempfile
 from typing import Iterable, List, Optional
 
-from work_components import util
+from work_components import migrate, util
 from work_components.consts import (
     DATETIME_FORMAT,
     DAY_FILE_PATTERN,
@@ -27,7 +27,7 @@ from work_components.timestamps import date_equals
 
 
 class Record:
-    """ A protocol record. Invariant: start <= end """
+    """A protocol record. Invariant: start <= end"""
 
     def __init__(
         self,
@@ -53,7 +53,7 @@ class Record:
 
     @property
     def date(self) -> dt.date:
-        """ This record's date. Raises if start date != end date. """
+        """This record's date. Raises if start date != end date."""
         if self.start.date() != self.end.date():
             raise ValueError("Record end date differs from start date!")
         return self.start.date()
@@ -67,11 +67,11 @@ class Record:
         return self._message
 
     def get_minutes(self) -> float:
-        """ Return the total minutes in this record. """
+        """Return the total minutes in this record."""
         return util.minutes_difference(start=self.start, end=self.end)
 
     def overlaps(self, other) -> bool:
-        """ Check if the given `Record` overlaps this. """
+        """Check if the given `Record` overlaps this."""
         # Either other starts within us or we start within other. For start, we allow
         # equality (in case of an exact overlap), but for end we don't (touching is
         # not overlapping).
@@ -81,7 +81,7 @@ class Record:
         )
 
     def touches(self, other) -> bool:
-        """ Check if the given `Record` touches this. """
+        """Check if the given `Record` touches this."""
         return self.start == other.end or self.end == other.start
 
     def merge(self, other):
@@ -107,7 +107,7 @@ class Record:
         )
 
     def to_protocol_row(self) -> List[str]:
-        """ Create a row for a protocol file from this record. """
+        """Create a row for a protocol file from this record."""
         format = lambda d: d.strftime(DATETIME_FORMAT)
         return [
             format(self.start),
@@ -117,13 +117,13 @@ class Record:
         ]
 
     def strftime(self, format_s: str) -> str:
-        """ Formatted start and end. """
+        """Formatted start and end."""
         return "{} – {}".format(
             self.start.strftime(format_s), self.end.strftime(format_s)
         )
 
     def strf(self, format_s: str) -> str:
-        """ Formatted Record. """
+        """Formatted Record."""
         return '{} ({}) "{}"'.format(
             self.strftime(format_s),
             self.category or "",
@@ -131,7 +131,7 @@ class Record:
         )
 
     def __repr__(self) -> str:
-        """ String representation (simple) """
+        """String representation (simple)"""
         return "Record(start={!r}, end={!r}, category={!r}, message={!r})".format(
             self.start,
             self.end,
@@ -156,13 +156,7 @@ class Record:
         Parse one row of a protocol file in the form of
         ["start", "end", "category", "message"].
         """
-
-        # <MIGRATE-v2-to-v3> functionality. To be removed in v1!
-        if len(row) == 2:
-            raise IOError(
-                "Detected old protocol version. "
-                "Please migrate using v0.93 and then try again."
-            )
+        migrate.raise_old_protocol_version(row)
 
         if len(row) != 4:
             raise Record.CorruptedProtocolRowError(
@@ -201,26 +195,26 @@ class ProtocolMeta:
 
     @property
     def entries(self) -> Iterable[Record]:
-        """ The entries in this object's range. """
+        """The entries in this object's range."""
         raise NotImplementedError()
 
     @property
     def empty(self) -> bool:
-        """ Fast check if this container has entries. """
+        """Fast check if this container has entries."""
         for _ in self.entries:
             return False
         return True
 
     def add(self, record: Record, force: bool = False) -> None:
-        """ Add an entry to this object. """
+        """Add an entry to this object."""
         raise NotImplementedError()
 
     def remove(self, record: Record) -> None:
-        """ Remove a record from the protocol. Raises if it does not exist. """
+        """Remove a record from the protocol. Raises if it does not exist."""
         raise NotImplementedError()
 
     def replace(self, record: Record, new_record: Record) -> None:
-        """ Replace an entry in this object. """
+        """Replace an entry in this object."""
         raise NotImplementedError()
 
     @staticmethod
@@ -243,10 +237,10 @@ class ProtocolMeta:
 
 
 class ProtocolDay(ProtocolMeta):
-    """ Container for a protocol day. Ensures validity on creation. """
+    """Container for a protocol day. Ensures validity on creation."""
 
     def __init__(self, date: dt.date, root_directory: pathlib.Path):
-        """ Ctor. """
+        """Ctor."""
         self._date = date
         self._path = root_directory.joinpath(
             self.relative_path(year=date.year, month=date.month, day=date.day)
@@ -262,7 +256,7 @@ class ProtocolDay(ProtocolMeta):
 
     @property
     def entries(self) -> List[Record]:
-        """ The entries on this day. """
+        """The entries on this day."""
 
         if not self.path.exists():
             return []
@@ -271,7 +265,7 @@ class ProtocolDay(ProtocolMeta):
 
         # "If csvfile is a file object, it should be opened with newline=''."
         # See: https://docs.python.org/3/library/csv.html
-        with open(self.path, "r", newline="") as protocol_file:
+        with open(self.path, "r", newline="", encoding="utf-8") as protocol_file:
             reader = csv.reader(protocol_file)
             for row in reader:
                 try:
@@ -287,7 +281,7 @@ class ProtocolDay(ProtocolMeta):
         return entries
 
     def _raise_if_invalid_for_me(self, record: Record):
-        """ Check if the record matches this ProtocolDay and raise if not. """
+        """Check if the record matches this ProtocolDay and raise if not."""
         if not date_equals(record.start, self.date):
             raise Record.CorruptedProtocolRowError("date does not match file path")
         if not date_equals(record.start, record.end):
@@ -321,7 +315,7 @@ class ProtocolDay(ProtocolMeta):
         self._write_out(records=entries_processed)
 
     def _cut(self, entries: List[Record], space_for: Record) -> List[Record]:
-        """ Remove any overlaps with `space_for` in the given list of entries. """
+        """Remove any overlaps with `space_for` in the given list of entries."""
         processed_entries: List[Record] = []
         for entry in entries:
             # Non-overlapping and touching entries are kept as-is
@@ -395,7 +389,7 @@ class ProtocolDay(ProtocolMeta):
         return processed_entries
 
     def remove(self, record: Record) -> None:
-        """ Remove a record from the protocol. Raises if it does not exist. """
+        """Remove a record from the protocol. Raises if it does not exist."""
 
         entries: List[Record] = self.entries
         entries.remove(record)
@@ -408,19 +402,19 @@ class ProtocolDay(ProtocolMeta):
         self._write_out(records=entries)
 
     def replace(self, record: Record, new_record: Record) -> None:
-        """ Replace an entry in this object. """
+        """Replace an entry in this object."""
         self.remove(record)
         self.add(new_record)
 
     def _write_out(self, records: List[Record]) -> None:
-        """ Write the given records to the file. Overwrites contents. """
+        """Write the given records to the file. Overwrites contents."""
 
         # Ensure a protocol directory exists only when actually writing to it
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
 
         # "If csvfile is a file object, it should be opened with newline=''."
         # See: https://docs.python.org/3/library/csv.html
-        with open(self.path, "w", newline="") as protocol_file:
+        with open(self.path, "w", newline="", encoding="utf-8") as protocol_file:
             protocol_writer = csv.writer(protocol_file, lineterminator=os.linesep)
             for record in records:
                 row: List[str] = record.to_protocol_row()
@@ -428,7 +422,7 @@ class ProtocolDay(ProtocolMeta):
 
 
 class ShadowProtocolDay(ProtocolDay):
-    """ A `ProtocolDay` with tempfile storage for dry runs or similar. """
+    """A `ProtocolDay` with tempfile storage for dry runs or similar."""
 
     def __init__(self, date: dt.date):
         root: pathlib.Path = pathlib.Path(tempfile.mkdtemp())
@@ -439,14 +433,14 @@ class ShadowProtocolDay(ProtocolDay):
     @staticmethod
     def copy(other):
         # type: (ProtocolDay) -> ShadowProtocolDay
-        """ Copy `other`s entries to shadow it. """
+        """Copy `other`s entries to shadow it."""
         shadow = ShadowProtocolDay(other.date)
         for entry in other.entries:
             shadow.add(record=entry)
         return shadow
 
     def overwrite(self, other: ProtocolDay):
-        """ Replace `other`s state by own state. """
+        """Replace `other`s state by own state."""
         for others_entry in other.entries:
             other.remove(record=others_entry)
         for my_entry in self.entries:
@@ -466,35 +460,35 @@ class ProtocolRange(ProtocolMeta):
 
     @property
     def entries(self) -> Iterable[Record]:
-        """ The entries in the range. """
+        """The entries in the range."""
         for day in self.days:
             for entry in day.entries:
                 yield entry
 
     @property
     def days(self) -> Iterable[ProtocolDay]:
-        """ The `ProtocolDay`s in the range. """
+        """The `ProtocolDay`s in the range."""
         for date in self.range:
             yield ProtocolDay(date=date, root_directory=self.root_directory)
 
 
 class Protocol(ProtocolMeta):
-    """ Container for the protocol. """
+    """Container for the protocol."""
 
     def __init__(self, directory: pathlib.Path):
-        """ Ctor. """
+        """Ctor."""
         self.directory: pathlib.Path = directory
 
     @property
     def entries(self) -> Iterable[Record]:
-        """ The entries in the protocol. """
+        """The entries in the protocol."""
         for day in self.days:
             for entry in day.entries:
                 yield entry
 
     @property
     def days(self) -> Iterable[ProtocolDay]:
-        """ A list of days in the protocol. """
+        """A list of days in the protocol."""
         for year in Protocol._iterate_dir(
             self.directory,
             YEAR_DIR_PATTERN,
@@ -575,7 +569,7 @@ class Protocol(ProtocolMeta):
 
 
 class OverlapError(ValueError):
-    """ Entries overlap when they shouldn't. """
+    """Entries overlap when they shouldn't."""
 
     def __init__(self, left: Record, right: Record) -> None:
         super().__init__()

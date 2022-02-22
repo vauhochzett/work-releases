@@ -6,10 +6,12 @@ import re
 from enum import Enum
 from typing import List, Optional, Tuple
 
-from work_components import consts, util
+from work_components import util
 
 
 class RoundingMode(Enum):
+    """How to round the time."""
+
     NONE = 0
     DOWN = 1
     UP = 2
@@ -21,11 +23,28 @@ class RoundingMode(Enum):
 def resolve_time_argument(
     argument: str, baseline_date: dt.date, rounding_mode: RoundingMode
 ) -> dt.datetime:
-    """ Parse the input to the time argument. Important: This function only understands mode-agnostic times. """
+    """Parse the input to the time argument.
 
-    if argument == "now":
+    Important: This function only understands mode-agnostic times."""
+
+    # Custom Rounding: now-, now+, now! (now-/+ rundet immer ab/auf; now! rundet nicht)
+    if argument.startswith("now"):
         baseline_time = dt.datetime.now().replace(second=0, microsecond=0).time()
         baseline_datetime = dt.datetime.combine(baseline_date, baseline_time)
+
+        valid_arguments = [f"now{suffix}" for suffix in ["", "+", "-", "!"]]
+        if argument not in valid_arguments:
+            raise ValueError(
+                f'Invalid argument "{argument}". Valid options: {", ".join(valid_arguments)}'
+            )
+
+        if argument == "now-":
+            rounding_mode = RoundingMode.DOWN
+        elif argument == "now+":
+            rounding_mode = RoundingMode.UP
+        elif argument == "now!":
+            rounding_mode = RoundingMode.NONE
+
         return round_time(baseline_datetime, rounding_mode)
 
     parsed_time = parse_time_str(argument)
@@ -88,7 +107,7 @@ def parse_time_str(argument: str) -> dt.time:
 
 
 def parse_time_period_str(argument: str) -> Tuple[int, int]:
-    """ Return the hours and minutes of a period denoted as H:M. """
+    """Return the hours and minutes of a period denoted as H:M."""
     time: dt.time = parse_time_str(argument)
     assert time.second == 0
     return time.hour, time.minute
@@ -98,7 +117,7 @@ def parse_time_period_str(argument: str) -> Tuple[int, int]:
 
 
 def resolve_date_argument(argument: str) -> dt.date:
-    """ Parse the input to the date argument. """
+    """Parse the input to the date argument."""
 
     if "today".startswith(argument):
         return dt.date.today()
@@ -109,37 +128,40 @@ def resolve_date_argument(argument: str) -> dt.date:
 
 
 def resolve_day_argument(argument: str) -> dt.date:
-    """ Parse the input to the day argument. """
+    """Parse the input to the day argument."""
     if not argument:
         raise ValueError("Empty day argument is not parseable.")
 
-    today: dt.date = dt.date.today()
+    yesterday: dt.date = dt.date.today() - dt.timedelta(days=1)
     last_seven_days: List[dt.date] = util.get_period(
-        period_start=today - dt.timedelta(days=6), period_end=today
+        period_start=yesterday - dt.timedelta(days=6), period_end=yesterday
     )
-    indices: List[int] = [d.weekday() for d in last_seven_days]
-    day_names: List[str] = [d.lower() for d in consts.WEEKDAYS]
-    # Build a list of the last seven weekday names in the order they appeared (ending today).
-    day_names = [day_names[i] for i in indices]
+    # Double-check that we have selected a full week
+    assert sorted([d.weekday() for d in last_seven_days]) == list(range(7))
 
-    match: Tuple[int, float] = (0, 0.0)
-    argument = argument.lower()
-    for day_name in day_names:
+    match: Optional[dt.date] = None
+    argument = argument.casefold()
+    for day in last_seven_days:
+        day_name: str = day.strftime("%A").casefold()
+
         # Full match
         if argument == day_name:
-            match = (day_names.index(day_name), 1.0)
-            break
-        # Partial match, e. g. "mon" for "monday" -> 50 %
-        elif day_name.startswith(argument):
-            new_match = len(day_name) / len(argument)
-            if new_match > match[1]:
-                match = (day_names.index(day_name), new_match)
-    if match[1] == 0.0:
-        raise ValueError("Given argument does not match anything")
+            return day
 
-    # Match with weekday with same index
-    day_index = match[0]
-    return last_seven_days[day_index]
+        # No match
+        if not day_name.startswith(argument):
+            continue
+
+        # Partial match: only accept if unambiguous
+        if match is not None:
+            raise ValueError(
+                f'Argument "{argument}" matches more than one day of the week'
+            )
+        match = day
+
+    if match is None:
+        raise ValueError(f'Argument "{argument}" does not match any day of the week')
+    return match
 
 
 def parse_date_str(argument: str) -> dt.date:
