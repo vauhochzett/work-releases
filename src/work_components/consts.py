@@ -6,7 +6,7 @@ import os
 import pathlib
 from typing import List, Tuple
 
-VERSION: str = "0.100.0"
+VERSION: str = "0.101.0"
 RECORDS_VERSION: int = 3
 
 # Directories
@@ -31,13 +31,14 @@ def _resolve_xdg_path(env_var: str, default: str) -> str:
 
 # Configuration – XDG_CONFIG_HOME
 _CONFIG_HOME: str = _resolve_xdg_path("XDG_CONFIG_HOME", os.path.join("~", ".config"))
-RC_FILE_PATH: str = os.path.join(_CONFIG_HOME, "workrc")
+RC_FILE: pathlib.Path = pathlib.Path(_CONFIG_HOME, "workrc")
 
 # Flags – XDG_STATE_HOME
 _STATE_HOME: str = _resolve_xdg_path(
     "XDG_STATE_HOME", os.path.join("~", ".local", "state")
 )
 FLAG_FILE: pathlib.Path = pathlib.Path(_STATE_HOME, "work", "flags.wstate")
+FLAG_FILE_DEBUG: pathlib.Path = pathlib.Path(_STATE_HOME, "work", "flags-debug.wstate")
 
 # Formats
 DATE_FORMAT = "%Y-%m-%d"

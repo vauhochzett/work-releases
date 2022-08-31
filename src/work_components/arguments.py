@@ -185,7 +185,7 @@ class Arguments:
         parser.add_argument("-H", "--help-verbose", action="store_true",
             help="show a longer help output, similar to a man page")
         parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {consts.VERSION}")
-        parser.add_argument("-d", "--debug", action="store_true", help="use a debug directory")
+        parser.add_argument("-d", "--debug", action="store_true", help=argparse.SUPPRESS)
         parser.add_argument("-y", "--dry-run", action="store_true", help="only print output")
         # fmt: on
 
@@ -194,10 +194,15 @@ class Arguments:
         )
 
         # Shared help texts
-        date_help_text = (
-            'Either a date (such as "12.", "1.1." or "5.09.19"), or any prefix of '
-            '"today" or "yesterday".'
+        day_help_text = (
+            "Can be a date or name. "
+            'For dates, specify at the minimum the day (e.g., "12."), optionally '
+            'also month and year ("1.1." or "5.09.19"). '
+            'Valid names are "today", "yesterday", and weekdays (e.g., "monday"). '
+            'It suffices to specify any unique prefix, e.g.: "to", "Mon", or "su". '
+            "Specifying a weekday selects from the past seven days excluding today."
         )
+
         # TODO Consider if / how the keyword "again" should be documented
         time_help_text = (
             'Either a time (such as "1:20" or "12:1") or "now" for the current time '
@@ -234,37 +239,36 @@ class Arguments:
         # The alternative (two disjunct parents) would not allow the exclusivity guarantee
         for date_sel_modes in [single_date_sel_modes, multi_date_sel_modes]:
             date_sel_modes.add_argument(
-                "-d", "--date", metavar="DATE", help=f"Any DATE – {date_help_text}"
+                "-d",
+                "--day",
+                "-D",  # deprecated in 0.101.0
+                "--date",  # deprecated in 0.101.0
+                metavar="DAY",
+                help=(
+                    f"Any DAY – {day_help_text} Note: The flags --date and -D have "
+                    "been deprecated and will be removed in the future."
+                ),
             )
             date_sel_modes.add_argument(
                 "-1",
                 "--yesterday",
                 action="store_const",
-                dest="date",
+                dest="day",
                 const="yesterday",
-                help="Short-hand for --date yesterday.",
-            )
-            date_sel_modes.add_argument(
-                "-D",
-                "--day",
-                metavar="DAY",
-                help=(
-                    'A weekday or any matching prefix, e.g. "Mon", "su" or "wednesday". '
-                    "Always selects from the past seven days, excluding today."
-                ),
+                help="Short-hand for --day yesterday.",
             )
         multi_date_sel_modes.add_argument(
             "-p",
             "--period",
-            metavar="DATE",
+            metavar="DAY",
             nargs=2,
-            help="A specified period, defined by two DATEs.",
+            help="A specified period, defined by two DAYs.",
         )
         multi_date_sel_modes.add_argument(
             "-s",
             "--since",
-            metavar="DATE",
-            help="The period between DATE and today.",
+            metavar="DAY",
+            help="The period between DAY and today.",
         )
         multi_date_sel_modes.add_argument(
             "-w",
@@ -278,10 +282,10 @@ class Arguments:
         multi_date_sel_modes.add_argument(
             "-m",
             "--month",
-            metavar="DATE",
+            metavar="DAY",
             nargs="?",
             const="today",
-            help="The current month (no argument) or the month containing DATE.",
+            help="The current month (no argument) or the month containing DAY.",
         )
 
         # Single date selection
@@ -382,14 +386,13 @@ class Arguments:
             help="Also show the hours that will have been worked at the given time.",
         )
         hours_target = hours_mode.add_mutually_exclusive_group()
-        target_arg_help_text_stub = "Also show the end time for "
         hours_target.add_argument(
             "-t",
             "--target",
             metavar="H:M",
             dest="h_target",
-            help=target_arg_help_text_stub
-            + "a workday of the specified length in hours:minutes.",
+            help="Also show the end time for a workday of the specified length in "
+            + "hours:minutes.",
         )
         hours_target.add_argument(
             "-8",
@@ -399,12 +402,25 @@ class Arguments:
             const="8",
             help="Short-hand for --target 8.",
         )
-        hours_mode.add_argument(
+        hours_balance = hours_mode.add_mutually_exclusive_group()
+        hours_balance.add_argument(
+            "-b",
+            "--for-balance",
+            metavar="H[:M][+]",
+            dest="h_balance_target",
+            help=(
+                "Also show the end time for the given target balance in hours:minutes. "
+                "Target balance is assumed to be undertime; append the postfix '+' for "
+                'overtime targets, e.g. "2+"'
+            ),
+        )
+        hours_balance.add_argument(
             "-d",
             "--workday",
-            action="store_true",
-            dest="h_workday",
-            help="Also show the end time of a complete workday with respect to the week balance.",
+            action="store_const",
+            dest="h_balance_target",
+            const="0",
+            help="Short-hand for --balance-target 0.",
         )
         # Modifiers
         hours_mode.add_argument(
@@ -460,13 +476,16 @@ class Arguments:
         )
 
         for listing_mode in [list_mode, view_mode]:
+            # Note: The order of the flags is intentionally "reversed" (long - short),
+            # as the "short flag" is actually a long flag.
             listing_mode.add_argument(
                 "--filter-category",
                 "--Fc",
                 metavar="PATTERN",
                 help=(
                     "Filter: Only include records with matching category. Supports "
-                    "glob patterns."
+                    "glob patterns. Filtering is case-insensitive, except if the "
+                    "search term includes at least one capital letter ('smart case')."
                 ),
             )
             listing_mode.add_argument(
@@ -485,6 +504,23 @@ class Arguments:
         remove_mode = MODES[REMOVE_NAME].add_as_parser(modes)
         remove_mode.set_defaults(func=program.remove)
 
+        for selection_mode in [edit_mode, remove_mode]:
+            selection_skip = selection_mode.add_mutually_exclusive_group()
+            selection_skip.add_argument(
+                "--all",
+                action="store_const",
+                dest="selection_skip",
+                const="all",
+                help="Skip selection and directly select all entries.",
+            )
+            selection_skip.add_argument(
+                "--last",
+                action="store_const",
+                dest="selection_skip",
+                const="last",
+                help="Skip selection and directly select the last entry.",
+            )
+
         # RECESS management
 
         recess_mode = MODES[RECESS_NAME].add_as_parser(modes)
@@ -493,26 +529,26 @@ class Arguments:
         recess_mode_modes.add_argument(
             "--add-vacation",
             nargs="+",
-            metavar="DATE",
-            help="Add a vacation. Either a single day or a begin and end. DATE: "
-            + date_help_text,
+            metavar="DAY",
+            help="Add a vacation. Either a single day or a begin and end. DAY: "
+            + day_help_text,
         )
         recess_mode_modes.add_argument(
             "--add-holiday",
-            metavar="DATE",
-            help="Add a holiday on DATE (see DATE).",
+            metavar="DAY",
+            help="Add a holiday on DAY (see DAY).",
         )
         recess_mode_modes.add_argument(
             "--add-reduced-day",
             nargs=2,
-            metavar=("DATE", "HOURS"),
+            metavar=("DAY", "HOURS"),
             help=(
-                "Add a reduced hour day on DATE (see DATE) with HOURS being a value in "
+                "Add a reduced hour day on DAY (see DAY) with HOURS being a value in "
                 "({}, {}).".format(*consts.ALLOWED_WORK_HOURS)
             ),
         )
         recess_mode_modes.add_argument(
-            "--remove", nargs="+", metavar="DATE", help="Remove free day(s)."
+            "--remove", nargs="+", metavar="DAY", help="Remove free day(s)."
         )
         recess_mode_modes.add_argument(
             "--list",
@@ -578,11 +614,11 @@ class Arguments:
             new_epilog(
                 title="rounding",
                 content=[
-                    "Times are rounded in your favor, to the next full 15 minutes, when"
-                        ' you enter "now" instead of an exact time. For example:',
+                    "Times are rounded in your favor, to the next full 15 minutes, when "
+                        'you enter "now" instead of an exact time. For example:',
                     '- "work start now" at 10:14 starts at 10:00',
                     '- "work stop now" at 19:01 stops at 19:15',
-                    'To override the rounding mode, use the keywords "now+", "now-", or'
+                    'To override the rounding mode, use the keywords "now+", "now-", or '
                         '"now!", which coerce rounding up, down, or prevent rounding, '
                         "respectively."
                 ],

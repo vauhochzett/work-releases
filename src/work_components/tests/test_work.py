@@ -9,7 +9,7 @@ import pathlib
 import random
 import unittest
 from types import SimpleNamespace
-from typing import List, Set, Tuple
+from typing import List, Tuple
 
 import pytest  # pylint: disable-msg=import-error
 
@@ -90,16 +90,16 @@ def dates_ns(*, since=None, period=None, month=None, week=None, day=None, date=N
 
 def test_get_selected_date(tmp_work: Work):
     """Tests for the get_selected_date argument unpacker.
-    Parser is tested in `test_resolve_date_argument`."""
+    Parser is tested in `test_resolve_day_argument`."""
 
     # Two modes: No date given -> Today; Date given -> That date
     test_cases = [
         (None, dt.date.today()),
         ("12.1.19", dt.date(year=2019, month=1, day=12)),
     ]
-    # --date
+    # --day
     for date_arg, expected_result in test_cases:
-        actual_result = tmp_work.get_selected_date(dates_ns(date=date_arg))
+        actual_result = tmp_work.get_selected_date(dates_ns(day=date_arg))
         assert expected_result == actual_result
 
 
@@ -121,7 +121,7 @@ def test_get_selected_period(tmp_work: Work):
         assert exp_dates == tmp_work.get_selected_period(dates_ns(period=args))
 
     # --month / --week : tested by test_containing_X
-    # --day / --date   : tested by test_resolve_X_argument
+    # --day   : tested by test_resolve_X_argument
 
     # No input = today
     assert [dt.date.today()] == tmp_work.get_selected_period(args=dates_ns())
@@ -186,6 +186,46 @@ def test_can_i_add_this_stateful(tmp_work: Work):
         tmp_work._can_i_add_this(start_time=s31, end_time=e33, operation="TEST")
 
 
+def test_filter_records():
+    """Regression tests for Work.filter_records()"""
+
+    def DT(*args, **kwargs):  # pylint: disable-msg=invalid-name
+        return dt.datetime(*args, **kwargs)
+
+    records: List[Record] = [
+        Record(DT(2020, 3, 20, 12, 30), DT(2020, 3, 20, 14, 30), None, None),
+        Record(DT(2020, 3, 20, 15, 30), DT(2020, 3, 20, 16, 30), "cat", None),
+        Record(DT(2020, 3, 20, 16, 30), DT(2020, 3, 20, 17, 10), None, "msg"),
+        Record(DT(2021, 4, 12, 10, 12), DT(2021, 4, 12, 11, 12), "cat", "msg"),
+        Record(DT(2021, 4, 12, 12, 10), DT(2021, 4, 12, 13, 10), "CaT", "msG"),
+        Record(DT(2021, 4, 12, 15, 59), DT(2021, 4, 12, 16, 59), "CAT", "MSG"),
+        Record(DT(2022, 10, 1, 10, 11), DT(2022, 10, 1, 11, 10), None, "Msgeeee"),
+        Record(DT(2022, 10, 1, 14, 22), DT(2022, 10, 1, 15, 33), "Category", None),
+        Record(DT(2022, 10, 1, 16, 44), DT(2022, 10, 1, 17, 55), "Öther", "mÄsg"),
+        Record(DT(2023, 7, 11, 17, 30), DT(2023, 7, 11, 18, 15), "cat", "egory"),
+        Record(DT(2023, 7, 11, 18, 15), DT(2023, 7, 11, 18, 45), "other", "other"),
+    ]
+
+    # Case insensitive
+    assert len(Work.filter_records(records, "cat", None)) == 5
+    assert len(Work.filter_records(records, None, "msg")) == 4
+    assert len(Work.filter_records(records, "cat", "msg")) == 3
+    # Special case of umlauts
+    assert len(Work.filter_records(records, "öther", "mäsg")) == 1
+
+    # Case sensitive (smart case)
+    assert len(Work.filter_records(records, "CaT", None)) == 1
+    assert len(Work.filter_records(records, None, "MSG")) == 1
+    assert len(Work.filter_records(records, "CaT", "msG")) == 1
+    # Special case of umlauts
+    assert len(Work.filter_records(records, "Öther", "mÄsg")) == 1
+
+    # Glob patterns
+    assert len(Work.filter_records(records, "Cat*", None)) == 1
+    assert len(Work.filter_records(records, "[öoäaüu]the?", "m[ÄA]sg")) == 1
+    assert len(Work.filter_records(records, "*t", "*g")) == 3
+
+
 def test_date_buckets_invariant():
     """Regression tests for Work().DateBuckets() ctor"""
     # Should not raise
@@ -211,16 +251,39 @@ def test_date_buckets_to_selector():
     assert buckets_year.to_selector(sentinel) == "12/9485"
 
 
+def test_date_buckets_to_selector_week():
+    """Regression tests for Work().DateBuckets().to_selector; special case for weeks"""
+
+    # Just need a bucket with [16, 7*16] days to force grouping by week.
+    buckets_month = Work.DateBuckets([dt.date(2020, 12, i) for i in range(1, 32)])
+
+    # Sometimes, the last week in a year is technically "week 1" of the following year.
+    assert buckets_month.to_selector(dt.date(2019, 12, 30)) == "01-2020"
+    assert buckets_month.to_selector(dt.date(2020, 1, 5)) == "01-2020"
+    # In other cases, it is "week 53" of the previous.
+    assert buckets_month.to_selector(dt.date(2020, 12, 31)) == "53-2020"
+    assert buckets_month.to_selector(dt.date(2021, 1, 1)) == "53-2020"
+    # Often, it is "week 52", though.
+    assert buckets_month.to_selector(dt.date(2022, 12, 31)) == "52-2022"
+    assert buckets_month.to_selector(dt.date(2023, 1, 1)) == "52-2022"
+
+
 def test_date_buckets_date_format():
     """Regression tests for Work().DateBuckets().date_format"""
-    buckets_single_year = Work.DateBuckets([dt.date(2022, 2, i) for i in range(1, 20)])
+    buckets_single_year_current = Work.DateBuckets(
+        [dt.date(dt.date.today().year, 2, i) for i in range(1, 20)]
+    )
+    buckets_single_year_other = Work.DateBuckets(
+        [dt.date(2022, 2, i) for i in range(1, 20)]
+    )
     buckets_multi_year_short = Work.DateBuckets(
         [dt.date(2021, 12, 31), dt.date(2022, 1, 1)]
     )
     buckets_multi_year_long = Work.DateBuckets(
         [dt.date(2023, 3, 1) + dt.timedelta(days=i) for i in range(600)]
     )
-    assert buckets_single_year.date_format == "%d.%m."
+    assert buckets_single_year_current.date_format == "%d.%m."
+    assert buckets_single_year_other.date_format == "%d.%m.%y"
     assert buckets_multi_year_short.date_format == "%d.%m.%y"
     assert buckets_multi_year_long.date_format == "%d.%m.%y"
 
@@ -247,7 +310,7 @@ def test_date_buckets_descriptor():
         (("w. 44", "01.11.21 – 07.11.21"), buckets_weeks),
         (("Jan", "01.01.99 – 31.01.99"), buckets_months),
         (("Fri", "31.12.99"), buckets_multi_year_days),
-        (("w. 01", "30.12.19 – 31.12.19"), buckets_multi_year_weeks),
+        (("w. 01", "30.12.19 – 05.01.20"), buckets_multi_year_weeks),
         (("Dec", "05.12.21 – 31.12.21"), buckets_multi_year_months),
     ]:
         assert expected == buckets.descriptor(buckets.to_selector(buckets._period[0]))
@@ -260,43 +323,44 @@ def test_get_index_selection(tmp_work: Work):
     # If the user enters nothing (case 1), this is handled by the caller
 
     # Case 2 a: Enter single index
-    assert {1} == tmp_work._get_index_selection("1", [1])
-    assert {5} == tmp_work._get_index_selection("5", list(range(6)))
-    assert {0} == tmp_work._get_index_selection("0", list(range(100)))
+    assert [1] == tmp_work._get_index_selection("1", [1])
+    assert [5] == tmp_work._get_index_selection("5", list(range(6)))
+    assert [0] == tmp_work._get_index_selection("0", list(range(100)))
 
     # Case 2 b: Enter multiple indices, separated by space
-    multiple_indices: List[Tuple[Set[int], List[int]]] = [
-        ({0, 1}, [0, 1]),
-        ({15, 0}, list(range(3)) + list(range(15, 18))),
-        (set(range(100)), list(range(100))),
+    multiple_indices: List[Tuple[List[int], List[int]]] = [
+        ([0, 1], [0, 1]),
+        ([15, 0], list(range(3)) + list(range(15, 18))),
+        (list(range(100)), list(range(100))),
     ]
     for expected, valid_indices in multiple_indices:
         user_choice_list = [str(e) for e in expected]
         random.shuffle(user_choice_list)
         user_choice: str = " ".join(user_choice_list)
-        actual: Set[int] = tmp_work._get_index_selection(user_choice, valid_indices)
+        actual: List[int] = tmp_work._get_index_selection(user_choice, valid_indices)
         test_case.assertCountEqual(expected, actual)
 
-    # Case 3: Enter "all" for all
-    all_indices: List[List[int]] = [
-        list(range(5)),
-        [0, 5, 10, 15],
-        [7, 6, 5, 4, 3, 2, 1],
+    # Case 3: Enter "all" for all or "last" for last
+    all_indices: List[Tuple[List[int], int]] = [
+        (list(range(5)), 4),
+        ([0, 5, 10, 15], 15),
+        ([7, 6, 5, 4, 3, 2, 1], 7),
     ]
-    for valid_indices in all_indices:
-        exp_indices: Set[int] = set(valid_indices)
-        act_indices: Set[int] = tmp_work._get_index_selection("all", valid_indices)
+    for valid_indices, last_index in all_indices:
+        exp_indices: List[int] = valid_indices
+        act_indices: List[int] = tmp_work._get_index_selection("all", valid_indices)
         test_case.assertCountEqual(exp_indices, act_indices)
+        assert [last_index] == tmp_work._get_index_selection("last", valid_indices)
 
     # Error case 1: Enter invalid word(s)
     for invalid_word_s in ["some", "al l", "gimme", "all of them"]:
-        assert set() == tmp_work._get_index_selection(invalid_word_s, [1, 2, 3])
+        with pytest.raises(IndexError):
+            tmp_work._get_index_selection(invalid_word_s, [1, 2, 3])
 
     # Error case 2: Enter index/indices outside of the valid range
     for invalid_index_choice in ["-1", "5", "200", "0 1 2 3000", "0 -1"]:
-        assert set() == tmp_work._get_index_selection(
-            invalid_index_choice, list(range(5))
-        )
+        with pytest.raises(IndexError):
+            tmp_work._get_index_selection(invalid_index_choice, list(range(5)))
 
 
 def test_minutes_worked(tmp_work: Work):

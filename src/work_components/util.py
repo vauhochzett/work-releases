@@ -6,6 +6,7 @@ import datetime as dt
 import re
 import textwrap
 from collections import Counter
+from fnmatch import fnmatch
 from typing import Dict, List, Optional
 
 
@@ -21,6 +22,22 @@ def remove_suffix(original: str, suffix: str) -> str:
     if original.endswith(suffix) and len(suffix) > 0:
         return original[: -len(suffix)]
     return original
+
+
+def contains_capital_letter(value: str) -> bool:
+    """Check if the given string contains at least one capital letter."""
+    return value.casefold() != value
+
+
+def fnmatch_smartcase(value: str, pattern: str) -> bool:
+    """Proxy to `fnmatch` that supports smart case (from `fd`).
+
+    If the given pattern contains at least one capital letter, the comparison is made
+    case sensitively. Otherwise, it is case insensitive."""
+    if not contains_capital_letter(pattern):
+        value = value.casefold()
+        pattern = pattern.casefold()
+    return fnmatch(value, pattern)
 
 
 def verify_date_arguments(
@@ -68,7 +85,7 @@ def get_period(period_start: dt.date, period_end: dt.date) -> List[dt.date]:
 
 
 def adjacent_dates(left: dt.date, right: dt.date) -> bool:
-    """Check if the given dates are directly adjacent."""
+    """Check if the given dates are directly adjacent in ascending order."""
     return left + dt.timedelta(days=1) == right
 
 
@@ -117,6 +134,12 @@ def wrap_and_indent(*paragraphs: str, width=80, prefix="") -> str:
             )
         )
     return "\n".join(result)
+
+
+def pluralize(number: int, item: str) -> str:
+    """Return "<number> <item>" and append "s" if the given number is not 1."""
+    postfix: str = "s" if number != 1 else ""
+    return f"{number} {item}{postfix}"
 
 
 class Color:

@@ -6,10 +6,10 @@ import datetime as dt
 import json
 from collections import defaultdict
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
-from typing import DefaultDict, Dict, List, Optional
+from typing import DefaultDict, Dict, Iterable, List, Optional
 
-from work_components import util
 from work_components.consts import RECESS_DIRECTORY_NAME, RECESS_FILE_EXTENSION
 
 # Each recess file is a JSON dictionary with three elements:
@@ -148,9 +148,15 @@ class RecessFile:
         """Add any type of recess day."""
         if container and add_us:
             assert isinstance(add_us[0], type(container[0]))
-        if exist := list(filter(lambda a: a in container, add_us)):
+
+        if exist := [
+            rec.date
+            for rec in chain(self.holidays, self.reduced_hour_days, self.vacations)
+            if rec.date in list(map(lambda obj: obj.date, add_us))
+        ]:
             raise ExistsError(
-                f"Free day(s) already stored: {','.join([str(e) for e in exist])}"
+                "Free day(s) already stored: "
+                f"{', '.join([e_date.strftime('%d.%m.%Y') for e_date in exist])}"
             )
         container.extend(add_us)
         self._write_out()
@@ -204,8 +210,8 @@ class RecessFile:
             RecessFile.vacations_k: [str(v) for v in sorted(self.vacations)],
         }
 
-        with self.file.open(mode="w", encoding="utf-8") as v_file:
-            json.dump(out_dict, v_file, indent="\t")
+        with self.file.open(mode="w", encoding="utf-8", newline="\n") as v_file:
+            json.dump(out_dict, v_file, indent="\t", ensure_ascii=False)
 
 
 class RecessDao:
@@ -255,11 +261,10 @@ class RecessDao:
             r_file.reduced_hour_days, [ReducedHourDay(date=date, hours=hours)]
         )
 
-    def add_vacation(self, first_day: dt.date, last_day: dt.date) -> None:
+    def add_vacation(self, period: List[dt.date]) -> None:
         """Add vacation for the period between the given dates."""
-        dates: List[dt.date] = util.get_period(first_day, last_day)
         vacations_by_year: DefaultDict[int, List[Vacation]] = defaultdict(list)
-        for date in dates:
+        for date in period:
             vacations_by_year[date.year].append(Vacation(date=date))
         for year in vacations_by_year:
             r_file: RecessFile = self._get(year=year)

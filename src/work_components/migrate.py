@@ -1,6 +1,6 @@
 """Temporary migration code between program versions."""
 
-import os.path
+import codecs
 import pathlib
 import re
 import textwrap
@@ -16,18 +16,22 @@ def noop_no_aliases_set():
     """Mark migration of aliases to new configurable mode. Does nothing to reduce complexity."""
 
 
-def move_config_file(new_path: str):
+def move_config_file(new_path: pathlib.Path):
     """Move config file to expected path."""
     old_path = pathlib.Path("~/.workrc").expanduser()
     if not old_path.exists():
         return
 
-    if os.path.lexists(new_path):
+    if new_path.exists():
         print(
             f'Configuration file is now at "{new_path}", but obsolescent file '
             f'"{old_path}" was found; you can safely remove the latter.'
         )
         return
+
+    # <Windows-specific> ~/.config does not exist by default
+    if not new_path.parent.exists():
+        new_path.parent.mkdir(parents=True)
 
     old_path.rename(new_path)
     print(
@@ -39,6 +43,37 @@ def move_config_file(new_path: str):
             "  ",
         )
     )
+
+
+# Remove in v0.104 #
+
+
+def noop_records_encoding():
+    """Mark conversion of records. Does nothing to prevent circular import."""
+
+
+def check_and_convert_textfile(file: pathlib.Path) -> None:
+    """Check given file for encoding and newlines.
+    Ensure UTF-8 and \\n-newlines."""
+
+    # Encoding: Try to open and read in UTF-8. If it fails, it isn't UTF-8
+    try:
+        file_bytes = file.read_bytes()
+        codecs.decode(file_bytes, encoding="utf-8")
+    except UnicodeDecodeError:
+        # Silent handling (otherwise, user would be spammed)
+        contents = file.read_text()
+        file.write_text(contents, encoding="utf-8")
+
+        print(f"Encoding of file {file.name} converted to UTF-8")
+
+    # Newlines: Open in default mode, store in newline-enforced mode.
+    with file.open(encoding="utf-8") as file_h:
+        lines = file_h.readlines()
+    # Newline mode not necessary to be specified here, just for clarity.
+    with file.open(mode="w", encoding="utf-8", newline="\n") as file_h:
+        # Lines are converted automatically above, when reading.
+        file_h.writelines(lines)
 
 
 # Remove in v1 #
@@ -84,6 +119,10 @@ def print_whats_new_in(version: str, flags: IFlags):
 Configuration file location moved to match XDG Base Directory Specification
 Force rounding with arguments "now+", "now-", or prevent with "now!"
 Improved listing of free days in "free-days --list" """,
+            "101": """Skip interactive selection (edit, remove) with --all or --last
+Filtering applies smart case
+Day names and dates can be used interchangeably
+Overlapping work-free days are handled""",
         }
     }
 

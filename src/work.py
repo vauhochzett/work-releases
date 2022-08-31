@@ -9,7 +9,6 @@ import pathlib
 import sys
 from collections import defaultdict, namedtuple
 from dataclasses import dataclass
-from fnmatch import fnmatch
 from itertools import chain, cycle, islice
 from typing import (
     Callable,
@@ -32,7 +31,13 @@ from work_components.arguments import (
     SWITCH_NAME,
     Arguments,
 )
-from work_components.consts import DIRECTORY, DIRECTORY_DEBUG, FLAG_FILE, RC_FILE_PATH
+from work_components.consts import (
+    DIRECTORY,
+    DIRECTORY_DEBUG,
+    FLAG_FILE,
+    FLAG_FILE_DEBUG,
+    RC_FILE,
+)
 from work_components.container import (
     OverlapError,
     ProtocolDay,
@@ -60,6 +65,8 @@ DATE_FORMAT_FULL = "%A, " + DATE_FORMAT
 class Work:
     """Main class"""
 
+    debug: bool = False
+
     def __init__(self):
         """Initialize instance variables and load the RC."""
         self.base_dir: pathlib.Path
@@ -68,11 +75,8 @@ class Work:
         self.configuration: RC
         self.flags: Flags
 
-        # Load and check configuration
+        # Load and check configuration (may raise)
         self.configuration = RC.load_rc()
-
-        # Load flags (no checks)
-        self.flags = Flags()
 
     def _connect(self, base_dir: pathlib.Path) -> None:
         """Connect the DAOs."""
@@ -102,35 +106,39 @@ class Work:
         if args.dry_run:
             print(">>> Dry run: Only output <<<")
 
-        try:
-            # Connect DAO with normal or debug dir and load RC file
-            self.base_dir = DIRECTORY if not args.debug else DIRECTORY_DEBUG
-            self._connect(base_dir=self.base_dir)
+        # Allow external access to debug flag
+        Work.debug = args.debug
 
-            # Migrate RC file
-            self.configuration.migrate(self.flags)
+        # Load flags (no checks)
+        flag_file: pathlib.Path = FLAG_FILE if not args.debug else FLAG_FILE_DEBUG
+        self.flags = Flags(flag_file)
 
-            # Only verify the protocol and state for non-maintenance modes
-            if args.mode not in MAINTENANCE_NAMES:
-                self.run_checks()
+        # Connect DAO with normal or debug dir and load RC file
+        self.base_dir = DIRECTORY if not args.debug else DIRECTORY_DEBUG
+        self._connect(base_dir=self.base_dir)
 
-            # Print "what's new" message once for each release
-            migrate.print_whats_new_in(__version__, self.flags)
+        # Migrate RC file
+        self.configuration.migrate(self.flags)
 
-            args.func(args)
-        # Invalid operations are considered part of the program flow and printed
-        except InvalidOperationWarning as warn:
-            print(warn)
-            sys.exit(1)
-        # Exceptions are handled depending on the mode
-        except Exception as err:  # pylint: disable=broad-except
-            # Debug mode: Raise
-            if args.debug:
-                raise err
+        # Only verify the protocol and state for non-maintenance modes
+        if args.mode not in MAINTENANCE_NAMES:
+            self.run_checks()
 
-            # Normal mode: In case of an exception, print the message and exit.
-            print(f"{Color.color('ERROR', Color.RED)}: {err}")
-            sys.exit(1)
+        # Migrate records files to UTF-8 and \n-newlines
+        self.dao.migrate_records_encoding(self.flags)
+
+        # Print "what's new" message once for each release
+        migrate.print_whats_new_in(__version__, self.flags)
+
+        # Check for use of deprecated flags
+        for deprecated_flag in ["--date", "-D"]:
+            if deprecated_flag in sys.argv:
+                print(
+                    f"{Color.color('Warning', Color.ORANGE)}: The flag {deprecated_flag} "
+                    "has been deprecated and will be removed in the future."
+                )
+
+        args.func(args)
 
     def run_checks(self) -> None:
         """
@@ -191,7 +199,13 @@ class Work:
     def get_single_time(self, args) -> dt.datetime:
         """Resolve the single time argument (start, stop, switch)."""
 
-        if args.mode not in [START_NAME, STOP_NAME, SWITCH_NAME]:
+        allowed_names = [START_NAME, STOP_NAME, SWITCH_NAME]
+        # Also add aliases for the modes, as they are not replaced on the command line.
+        for mode_name in allowed_names.copy():  # List is modified in the loop => copy.
+            if mode_name in self.configuration.aliases:
+                allowed_names.extend(self.configuration.aliases[mode_name])
+
+        if args.mode not in allowed_names:
             raise ValueError("Expecting start, stop, or switch mode!")
 
         time_arg = args.time
@@ -251,16 +265,12 @@ class Work:
         (add, edit, remove).
 
         Modes:
-        - --date X      : Parse specified date (including --yesterday)
-        - --day V       : Parse specified weekday
+        - --day V       : Parse specified date (including --yesterday) or weekday
         - (no input)    : Today
         """
 
         if args.day:
             return dt_parse.resolve_day_argument(argument=args.day)
-
-        if args.date:
-            return dt_parse.resolve_date_argument(args.date)
 
         # No date given – use today
         return dt.date.today()
@@ -277,7 +287,8 @@ class Work:
         - --month       : Current month
 
         Single selection (delegated to `get_selected_days_single()`):
-        --date, --day, (no input)
+        - --day
+        - (no input)
         """
 
         if args.since:
@@ -285,12 +296,12 @@ class Work:
 
         if args.period:
             period_start, period_end = [
-                dt_parse.resolve_date_argument(x) for x in args.period
+                dt_parse.resolve_day_argument(x) for x in args.period
             ]
             return util.get_period(period_start=period_start, period_end=period_end)
 
         if args.month:
-            parsed_date: dt.date = dt_parse.resolve_date_argument(argument=args.month)
+            parsed_date: dt.date = dt_parse.resolve_day_argument(argument=args.month)
             return self._containing_month(day=parsed_date)
 
         if args.week:
@@ -652,7 +663,7 @@ class Work:
             return "\n\t"
 
         # How many hours are we expected to work?
-        output += new_section("Workday status")
+        output += new_section("Workweek status")
 
         # Delta until (including) yesterday – a negative delta represents overtime
         delta_yesterday: float = self._minute_balance_up_to(day=today)
@@ -810,9 +821,23 @@ class Work:
             )
 
         # Calculate the remaining hours for a full workday (respecting the week balance)
-        if args.h_workday:
+        if args.h_balance_target:
+            # Parse balance target and classify into over-/undertime
+            balance_target: str = args.h_balance_target
+            target_is_overtime: bool = False
+            if args.h_balance_target.endswith("+"):
+                balance_target = util.remove_suffix(balance_target, "+")
+                target_is_overtime = True
+            target_hours, target_minutes = dt_parse.parse_time_period_str(
+                balance_target
+            )
+
             optional_output += new_section()
-            optional_output += self._get_workday_end_time_msg(hours_data=hours_data)
+            optional_output += self._get_balance_target_end_time_msg(
+                balance_target=target_minutes + target_hours * 60,
+                target_is_overtime=target_is_overtime,
+                hours_data=hours_data,
+            )
 
         # If any of the above routines have added to the output, we need a note.
         note_str: str = ""
@@ -897,8 +922,10 @@ class Work:
             ),
         )
 
-    def _get_workday_end_time_msg(self, hours_data):
-        # type: (Work.HoursData) -> str
+    def _get_balance_target_end_time_msg(
+        self, balance_target, target_is_overtime, hours_data
+    ):
+        # type: (float, bool, Work.HoursData) -> str
         """
         Compute and stringify the end time for a full workday, respecting the current
         week balance.
@@ -910,16 +937,17 @@ class Work:
         )
         target_minutes: float = minutes_today + minute_balance_up_to_today
 
-        completed_msg: str = f"Workday {Color.color('finished', Color.GREEN)}!"
+        # Shift minutes target based on targeted balance (negative for undertime)
+        if not target_is_overtime:
+            balance_target *= -1
+        target_minutes += balance_target
 
-        target_explainer: str
-        timedelta_str: str = self._timedelta_str(abs(minute_balance_up_to_today))
-        if minute_balance_up_to_today < 0:
-            target_explainer = "to clear your overtime of " + timedelta_str
-        elif minute_balance_up_to_today > 0:
-            target_explainer = "to recover from your undertime of " + timedelta_str
-        else:
-            target_explainer = "for a full workday"
+        # Simplify message if balance target is zero
+        completed_msg: str = f"Workday {Color.color('finished', Color.GREEN)}!"
+        target_explainer: str = "for a full workday"
+        if balance_target != 0:
+            completed_msg = f"Balance target {Color.color('achieved', Color.GREEN)}!"
+            target_explainer = "for your balance target"
 
         return self._get_end_time_msg(
             target_minutes=target_minutes,
@@ -1094,7 +1122,7 @@ class Work:
                 active_start_to_include = active_start
 
             # Filter entries based on passed filter parameters
-            records = self._filter_records(
+            records = self.filter_records(
                 records, filter_category=filter_category, filter_message=filter_message
             )
 
@@ -1140,7 +1168,7 @@ class Work:
             print(line)
 
     @staticmethod
-    def _filter_records(
+    def filter_records(
         records: List[Record],
         filter_category: Optional[str],
         filter_message: Optional[str],
@@ -1148,11 +1176,12 @@ class Work:
         """Filter the list of records based on category and message."""
         catfilter: str = filter_category or "*"
         msgfilter: str = filter_message or "*"
+
         filtered_records: List[Record] = []
         for record in records:
-            if fnmatch(record.category, catfilter) and fnmatch(
-                record.message, msgfilter
-            ):
+            category_matched: bool = util.fnmatch_smartcase(record.category, catfilter)
+            message_matched: bool = util.fnmatch_smartcase(record.message, msgfilter)
+            if category_matched and message_matched:
                 filtered_records.append(record)
         return filtered_records
 
@@ -1289,8 +1318,9 @@ class Work:
         if i == len(records) - 1:
             return "", 0
 
-        break_to_next = Record(start=records[i].end, end=records[i + 1].start)
-        break_length: float = break_to_next.get_minutes()
+        break_length: float = util.minutes_difference(
+            start=records[i].end, end=records[i + 1].start
+        )
 
         if break_length == 0:
             return "", 0
@@ -1305,7 +1335,7 @@ class Work:
         selected_records: List[Record] = list(
             chain(*[self.dao.get_entries(day) for day in selected_days])
         )
-        filtered_records: List[Record] = self._filter_records(
+        filtered_records: List[Record] = self.filter_records(
             records=selected_records,
             filter_category=args.filter_category,
             filter_message=args.filter_message,
@@ -1547,9 +1577,19 @@ class Work:
 
         def to_selector(self, given_date: dt.date) -> str:
             """Transform given date to bucket selector."""
+
+            # Handle special case of a week that spans multiple years...
+            if (
+                self.name == "week"
+                and given_date.month == 1
+                and given_date.isocalendar().week >= 52
+            ):
+                # ...by always using Monday of that week for the selector.
+                given_date -= dt.timedelta(days=given_date.weekday())
+
             formatter: str = {
                 "day": "%Y-%m-%d",
-                "week": "%V-%Y",
+                "week": "%V-%G",
                 "month": "%m/%Y",
             }[self.name]
             return given_date.strftime(formatter)
@@ -1669,6 +1709,18 @@ class Work:
                 print("Unchanged")
                 continue
 
+            # Check if the edited entry would overlap the currently active run
+            active_start: Optional[dt.datetime] = self.dao.get_start_time()
+            if active_start is not None and new_record.overlaps(
+                Record.one_minute_record(start=active_start)
+            ):
+                print()
+                raise InvalidOperationWarning.cant(
+                    "update entry",
+                    f"the new time slot {new_record.strftime(TIME_FORMAT)} overlaps "
+                    + f"the run started at {active_start.strftime(TIME_FORMAT)}",
+                )
+
             user_choice = input(
                 "Change\n\t{}\nto\n\t{}\n? [Y/n]\n".format(
                     record.strf(TIME_FORMAT), new_record.strf(TIME_FORMAT)
@@ -1759,63 +1811,86 @@ class Work:
         date: dt.date = self.get_selected_date(args)
         protocol: ProtocolMeta = self.dao.get_container(date=date)
         records: List[Record] = list(protocol.entries)
-        date_readable: str = self._readable_d(date)
+        date_str: str = date.strftime(DATE_FORMAT_FULL)
 
         if not records:
-            print("No entries on selected date: " + date_readable)
+            print(f"No entries on selected date: {date_str}")
             return None
 
-        print(verb.capitalize() + " mode – " + date_readable)
+        print(verb.capitalize() + " mode – " + date_str)
 
         all_indices: List[int] = list(range(len(records)))
-        zipped_records: Dict[int, Record] = {
-            i: r for (i, r) in zip(all_indices, records)
-        }
+        zipped_records: Dict[int, Record] = dict(zip(all_indices, records))
 
         print()
         for i, record in zipped_records.items():
             print(f"[{i}] {record.strf(TIME_FORMAT)}")
         print()
 
-        print(
-            f"Enter nothing to cancel, or\n"
-            f"Enter one or more indices [{0}..{len(records) - 1}] separated by a space, or\n"
-            f'Enter "all" to {verb} all entries.\n'
-        )
-        selected_indices: Set[int] = set()
-        while 0 == len(selected_indices):
-            user_choice: str = input("Which entries? > ")
-            if user_choice == "":
-                return None
+        selection_skip: str = getattr(args, "selection_skip", "")
+        if not selection_skip:
+            print(
+                f"Enter nothing to cancel, or\n"
+                f"Enter one or more indices [{0}..{len(records) - 1}] separated by a space, or\n"
+                f'Enter "all" to {verb} all entries, or "last" for the last.\n'
+            )
 
+            selected_indices = self._get_user_selection(valid_indices=all_indices)
+            if selected_indices is None:
+                return None
+        else:
+            print(f'Interactive selection skipped – selecting "{selection_skip}".')
+            # Skip the selection by passing the selection keyword directly.
             selected_indices = self._get_index_selection(
-                user_choice=user_choice, valid_indices=all_indices
+                user_choice=selection_skip, valid_indices=all_indices
             )
 
         return protocol, [zipped_records[i] for i in selected_indices]
 
+    def _get_user_selection(self, valid_indices: List[int]) -> Optional[List[int]]:
+        """Ask the user for a choice from the `valid_indices`. Recursively retries."""
+
+        user_choice: str = input("Which entries? > ")
+
+        if user_choice == "":
+            return None
+
+        try:
+            return self._get_index_selection(user_choice, valid_indices)
+        except IndexError as idx_err:
+            print(f" {idx_err}")
+            # Recursively retry
+            return self._get_user_selection(valid_indices)
+
     def _get_index_selection(
         self, user_choice: str, valid_indices: List[int]
-    ) -> Set[int]:
-        """Match a user input to the chosen indices. Allows 1-many indices or "all"."""
+    ) -> List[int]:
+        """
+        Match a user input to the chosen indices. Allows 1-many indices or "all".
+        Returns list of unique indices sorted in ascending order.
+
+        Raises `IndexError` for invalid selections.
+        """
+
         if user_choice == "all":
-            return set(valid_indices)
+            return sorted(set(valid_indices))
+        elif user_choice == "last":
+            return [max(valid_indices)]
+
         try:
             selection: Set[int] = {int(u) for u in user_choice.split(" ") if len(u) > 0}
-        except ValueError:
-            print(" Not a number!")
-            return set()
+        except ValueError as val_err:
+            raise IndexError("Not a number!") from val_err
+
         if selection.difference(valid_indices):
-            print(" Invalid index chosen!")
-            return set()
-        return selection
+            raise IndexError("Invalid index chosen!")
+
+        return sorted(selection)
 
     def _end_manipulation_mode(self, num_edited: int, verb: str) -> None:
         """Print result message, update checksum."""
 
-        print(
-            verb.capitalize() + f" {num_edited} record{'s' if num_edited != 1 else ''}"
-        )
+        print(verb.capitalize() + f" {util.pluralize(num_edited, 'record')}")
 
         # Only update the checksum if we actually changed something (double-check)
         if num_edited > 0:
@@ -1836,12 +1911,12 @@ class Work:
                 raise ValueError("Expects either one or two arguments!")
             action, output = self._recess_add_vacation(args.add_vacation)
         elif args.add_holiday:
-            holi_day: dt.date = dt_parse.resolve_date_argument(args.add_holiday)
+            holi_day: dt.date = dt_parse.resolve_day_argument(args.add_holiday)
             action = lambda: self.recess_dao.add_holiday(date=holi_day)
             output = f"Added holiday on {holi_day.strftime(DATE_FORMAT)}"
         elif args.add_reduced_day:
             assert len(args.add_reduced_day) == 2
-            redu_day: dt.date = dt_parse.resolve_date_argument(args.add_reduced_day[0])
+            redu_day: dt.date = dt_parse.resolve_day_argument(args.add_reduced_day[0])
             try:
                 hours: float = float(args.add_reduced_day[1])
             except ValueError as val_err:
@@ -1857,7 +1932,7 @@ class Work:
             )
         elif args.remove:
             remove_dates: List[dt.date] = [
-                dt_parse.resolve_date_argument(r) for r in args.remove
+                dt_parse.resolve_day_argument(r) for r in args.remove
             ]
             action = lambda: self.recess_dao.remove(dates=remove_dates)
             output = (
@@ -1874,24 +1949,43 @@ class Work:
             action()
         print(output)
 
-    def _recess_add_vacation(self, vacation_period: List[str]) -> Tuple[Callable, str]:
+    def _recess_add_vacation(self, date_args: List[str]) -> Tuple[Callable, str]:
         """Add a vacation for the given period. May be either one or two arguments."""
-        first: dt.date
-        last: dt.date
+        assert len(date_args) in [1, 2]
 
-        length: int = len(vacation_period)
-        if length == 1:
-            vacation_period.append(vacation_period[0])
-        first, last = [dt_parse.resolve_date_argument(d) for d in vacation_period]
+        dates: List[dt.date] = [dt_parse.resolve_day_argument(d) for d in date_args]
+        first: dt.date = dates[0]
+        last: dt.date = dates[-1]  # may be the same as `first`
+
         if first > last:
             raise InvalidOperationWarning.cant(
                 "add vacation", because="begin date lies after end date"
             )
 
-        def action():
-            self.recess_dao.add_vacation(first_day=first, last_day=last)
+        vacation_period: List[dt.date] = util.get_period(first, last)
+        free_days_in_period: List[dt.date] = [
+            day for day in vacation_period if self._is_free_day(day)
+        ]
+        if free_days_in_period:
+            user_says: str = input(
+                "The vacation overlaps with configured non-working day(s): "
+                + ", ".join(
+                    [fdip.strftime("%d.%m.%Y (%A)") for fdip in free_days_in_period]
+                )
+                + "\nShould non-working days be removed from the vacation before it is added?\n"
+                + "[Y/n] "
+            )
+            if user_says.lower().strip() != "n":
+                vacation_period = [
+                    day for day in vacation_period if day not in free_days_in_period
+                ]
+            if len(vacation_period) == 0:
+                return lambda: None, "No vacation days remained. Did nothing."
 
-        if length == 1:
+        def action():
+            self.recess_dao.add_vacation(period=vacation_period)
+
+        if len(date_args) == 1:
             assert first == last
             return action, f"Added vacation on {first.strftime(DATE_FORMAT)}"
 
@@ -1907,19 +2001,21 @@ class Work:
             return
 
         if holidays := self.recess_dao.get_holidays(year=year):
-            print(f"Holidays ({len(holidays)} days):")
+            print(f"Holidays ({util.pluralize(len(holidays), 'day')}):")
             for holi in holidays:
                 print(f"  {holi.date.strftime(DATE_FORMAT)}")
             print()
 
         if reduced_hour_days := self.recess_dao.get_reduced_hour_days(year=year):
-            print(f"Reduced hour days ({len(reduced_hour_days)} days):")
+            print(
+                f"Reduced hour days ({util.pluralize(len(reduced_hour_days), 'day')}):"
+            )
             for redu in reduced_hour_days:
                 print(f"  {redu.date.strftime(DATE_FORMAT)} ({redu.hours} hours)")
             print()
 
         if vacations := self.recess_dao.get_vacations(year=year):
-            print(f"Vacations ({len(vacations)} days):")
+            print(f"Vacations ({util.pluralize(len(vacations), 'day')}):")
             for vaca_period in util.continuous_periods([v.date for v in vacations]):
                 formatted_string = "  "
                 postfix = ""
@@ -1967,7 +2063,7 @@ class Work:
             return
 
         # Default: Print configuration path
-        print(f"{RC_FILE_PATH}")
+        print(f"{RC_FILE}")
 
     def _see(self, s_target) -> None:
         """See configuration details."""
@@ -1976,7 +2072,7 @@ class Work:
             print(
                 f"Records directory:   {self.dao.records_directory}\n"
                 f"Free days directory: {self.recess_dao.directory}\n"
-                f"Configuration file:  {RC_FILE_PATH}\n"
+                f"Configuration file:  {RC_FILE}\n"
                 f"Flags file:          {FLAG_FILE}"
             )
         elif s_target == "expected-hours":
@@ -2076,9 +2172,7 @@ class Work:
         # If a run is active, it is added as a theoretical entry
         active_start: Optional[dt.datetime] = self.dao.get_start_time()
         if active_start is not None:
-            records.append(
-                Record(start=active_start, end=active_start + dt.timedelta(minutes=1))
-            )
+            records.append(Record.one_minute_record(start=active_start))
 
         return self._total_pauses(records=records)
 
@@ -2136,6 +2230,11 @@ class Work:
         normal_hours: Collection[float] = self.configuration.expected_hours.values()
         assert len(normal_hours) == 7
         return [hour * 60.0 for hour in normal_hours]
+
+    def _is_free_day(self, day: dt.date) -> bool:
+        """Check if the given day is a free day, based only on the configured expected
+        hours."""
+        return self._expected_minutes()[day.weekday()] == 0
 
     def _minutes_per_days(self, days: List[dt.date]) -> List[Tuple[dt.date, float]]:
         """Return a list of the minutes to work on the given days. Considers recess days."""
@@ -2196,8 +2295,7 @@ class Work:
          see: `_minute_balance()`
         """
 
-        week_no: int
-        _, week_no, _ = day.isocalendar()
+        week_no: int = day.isocalendar().week
         week: List[dt.date] = self._containing_week(week_no=week_no)
         week_up_to: List[dt.date] = week[: week.index(day)]
 
@@ -2268,6 +2366,19 @@ def cli():
     except KeyboardInterrupt:
         print("Cancelled")
         sys.exit(130)
+    # Invalid operations are considered part of the program flow and printed
+    except InvalidOperationWarning as warning:
+        print(warning)
+        sys.exit(1)
+    # Exceptions are handled depending on the mode
+    except Exception as error:  # pylint: disable=broad-except
+        # Debug mode: Raise
+        if Work.debug:
+            raise error
+
+        # Normal mode: In case of an exception, print the message and exit.
+        print(f"{Color.color('ERROR', Color.RED)}: {error}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 
 import datetime as dt
 import random
+import string
 from typing import List, Tuple
 
 import pytest  # pylint: disable-msg=import-error
@@ -11,10 +12,13 @@ from work_components.util import (
     Color,
     PrinTable,
     adjacent_dates,
+    contains_capital_letter,
     continuous_periods,
+    fnmatch_smartcase,
     get_period,
     is_continuous_period,
     minutes_difference,
+    pluralize,
     remove_prefix,
     remove_suffix,
     verify_date_arguments,
@@ -45,6 +49,22 @@ def test_remove_suffix():
         ("why do we need thiiis??", " thiiis??", "why do we need"),
     ]:
         assert remove_suffix(original, suffix) == expected_result
+
+
+def test_contains_capital_letter():
+    """Tests for util.contanis_capital_letter()"""
+    for cap in string.ascii_uppercase + "ÄÖÜÂÓÙ":
+        assert contains_capital_letter(cap)
+    for low in string.ascii_lowercase + "äöüâóù":
+        assert not contains_capital_letter(low)
+
+
+def test_fnmatch_strings():
+    """Tests for util.fnmatch_strings() – aims not to test fnmatch.fnmatch"""
+    assert fnmatch_smartcase("ABC", "abc")
+    assert fnmatch_smartcase("de F gHi", "*f*hi")
+    assert not fnmatch_smartcase("hij", "HIJ")
+    assert not fnmatch_smartcase("kl M Nop", "*noP")
 
 
 # fmt: off
@@ -136,9 +156,10 @@ def test_get_period():
 
 def test_adjacent():
     """Tests for util.adjacent_dates()"""
-    assert adjacent_dates(dt.date(2020, 3, 2), dt.date(2020, 3, 3))
-    assert adjacent_dates(dt.date(2019, 12, 31), dt.date(2020, 1, 1))
-    assert adjacent_dates(dt.date(2025, 5, 31), dt.date(2025, 6, 1))
+    assert adjacent_dates(dt.date(2020, 3, 2), dt.date(2020, 3, 3))  # regular
+    assert adjacent_dates(dt.date(2025, 5, 31), dt.date(2025, 6, 1))  # diff. months
+    assert adjacent_dates(dt.date(2019, 12, 31), dt.date(2020, 1, 1))  # diff. years
+    assert not adjacent_dates(dt.date(2023, 1, 1), dt.date(2023, 1, 3))
     assert not adjacent_dates(dt.date(2021, 2, 2), dt.date(2022, 2, 3))
     assert not adjacent_dates(dt.date(2015, 1, 1), dt.date(2016, 1, 1))
 
@@ -209,6 +230,13 @@ def test_continous_periods():
 
     for given, expected in inputs_and_expecteds:
         assert continuous_periods(given) == expected
+
+
+def test_pluralize():
+    """Tests for util.pluralize()"""
+    assert pluralize(0, "frank") == "0 franks"
+    assert pluralize(1, "T") == "1 T"
+    assert pluralize(10000, "mouse") == "10000 mouses"
 
 
 # Tests for the Color class

@@ -51,7 +51,7 @@ def generate():
         )
 
     with open(
-        os.path.join(COMPLETIONS_DIR, f"{NAME}.fish"), "w", encoding="utf-8"
+        os.path.join(COMPLETIONS_DIR, f"{NAME}.fish"), "w", encoding="utf-8", newline="\n"
     ) as f:
         f.writelines(completions_file)
 

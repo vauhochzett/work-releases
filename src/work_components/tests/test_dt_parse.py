@@ -225,32 +225,18 @@ def test_parse_time_period_str():
         assert actual_result == expected_result
 
 
-def test_resolve_date_argument():
-    """Tests for the date argument parser.
-    Special cases: "today", "yesterday"."""
-
-    # date, expected_result
-    test_cases: List[Tuple[str, dt.date]] = [
-        ("today", dt.date.today()),
-        ("yesterday", (dt.date.today() - dt.timedelta(days=1))),
-        ("1.2.29", dt.date(year=2029, month=2, day=1)),
-    ]
-
-    for date_str, expected_result in test_cases:
-        actual_result = dtp.resolve_date_argument(argument=date_str)
-        assert expected_result == actual_result
-
-
 def test_resolve_day_argument():
     """Tests for the day argument parser."""
 
-    day_names_unique_prefix: List[str] = [
+    argument_unique_prefix: List[str] = [
+        "yesterday",
         "monday",
         "wednesday",
         "friday",
     ]
 
-    day_names_shared_prefix: List[str] = [
+    argument_shared_prefix: List[str] = [
+        "today",
         "tuesday",
         "thursday",
         "saturday",
@@ -258,18 +244,28 @@ def test_resolve_day_argument():
     ]
 
     for min_prefix_len, day_names in [
-        (1, day_names_unique_prefix),  # 1 letter is enough for unique prefix
-        (2, day_names_shared_prefix),  # share first letter with 1 other day
+        (1, argument_unique_prefix),  # 1 letter is enough for unique prefix
+        (2, argument_shared_prefix),  # share first letter with 1 other day
     ]:
         for day_name in day_names:
+            results: List[dt.date] = []
             for end_idx in range(min_prefix_len, len(day_name)):
                 prefix: str = day_name[0:end_idx]
                 # Should *not* raise
-                dtp.resolve_day_argument(argument=prefix)
+                results.append(dtp.resolve_day_argument(argument=prefix))
+            # Should all be the same date, independent of prefix length
+            assert len(set(results)) == 1
 
-    for non_match in ["", "day", "ues", "y", "s", "t"]:
+    for non_match in ["", "day", "ues", "s", "t"]:
         with pytest.raises(ValueError):
             dtp.resolve_day_argument(argument=non_match)
+
+    # Ensure that regular date parsing still goes through
+    assert dtp.resolve_day_argument("1.2.29") == dt.date(year=2029, month=2, day=1)
+
+    # Today's day name should result in last week's equivalent day.
+    todays_name: str = dt.date.today().strftime("%A")
+    assert dtp.resolve_day_argument(todays_name) != dtp.resolve_day_argument("today")
 
 
 def test_parse_date_str():

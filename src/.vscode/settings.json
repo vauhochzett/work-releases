@@ -4,11 +4,12 @@
     "python.linting.prospectorEnabled": false,
     "python.linting.pylintEnabled": true,
     "python.linting.mypyEnabled": true,
-    "python.formatting.provider": "black",
+    "python.analysis.typeCheckingMode": "basic",
+    "python.formatting.provider": "none",
 
-    "python.formatting.blackPath": "${env.HOME}/.local/bin/black",
+    "[python]": {
+        "editor.defaultFormatter": "ms-python.black-formatter"
+    },
+
     "python.sortImports.path": "${env.HOME}/.local/bin/isort",
-    "python.linting.prospectorPath": "${env.HOME}/.local/bin/prospector",
-    "python.linting.pylintPath": "${env.HOME}/.local/bin/pylint",
-    "python.linting.mypyPath": "${env.HOME}/.local/bin/mypy",
 }

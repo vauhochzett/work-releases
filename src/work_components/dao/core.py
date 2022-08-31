@@ -55,6 +55,37 @@ class WorkDao:
         # We assume existence of the root directory in many operations.
         self._ensure_work_dir_exists()
 
+    ### <MIGRATE-encoding> To be removed in v0.104 ###
+
+    def migrate_records_encoding(self, flags):
+        """Unify records files to UTF-8 and \\n line terminator."""
+        migrate.noop_records_encoding()
+
+        records_migrated_flag = "dao:records_converted_to_utf8"
+        if flags.is_set(records_migrated_flag):
+            return
+        flags.set(records_migrated_flag)
+
+        print("Converting records files to UTF-8 encoding and \\n newline character...")
+
+        # Iterate complete protocol
+        protocol = self._load_protocol()
+        current_year: int = 0
+        pday: ProtocolDay
+        print("  Converting:", end="")
+        for pday in protocol.days:
+            if pday.date.year != current_year:
+                check = "✔"
+                if current_year == 0:
+                    check = ""
+                current_year = pday.date.year
+                print(f"{check} {current_year} ", end="", flush=True)
+            if entries := pday.entries:
+                # pylint: disable-msg=protected-access
+                pday._write_out(entries)
+
+        print("✔\n  Conversion done.")
+
     ### Interface ###
 
     def start_run(self, start_time: dt.datetime, force: bool = False) -> None:
@@ -137,7 +168,9 @@ class WorkDao:
 
         return self.run_file.read()
 
-    def has_entry(self, start_time: dt.datetime, end_time: dt.datetime = None) -> bool:
+    def has_entry(
+        self, start_time: dt.datetime, end_time: Optional[dt.datetime] = None
+    ) -> bool:
         """Check whether an existing entry overlaps the given time."""
 
         # Minimum run length: 1 minute
@@ -226,18 +259,14 @@ class WorkDao:
         if not protocols_exist and not protocol_info_exists:
             return
 
-        # If just one exists, something has gone wrong.
+        # If the info file is missing, something has gone wrong.
         if not protocol_info_exists:
             raise IOError(
                 "Work info file not found! If you moved to a new computer, "
                 'reinitialize it by running "work rehash", then try again.'
             )
-        if not protocols_exist:
-            raise IOError(
-                "Work info file found, but records directory is empty! "
-                "Did you accidentally delete your records? To reinitialize, "
-                "delete the working directory and try again."
-            )
+        # The reverse case (info file exists, protocol doesn't) is acceptable, as the
+        # protocol integrity is verified with the checksum below.
 
         self.info_file.load()
 
@@ -332,7 +361,9 @@ class WorkDao:
         def load(self) -> None:
             """Load and store info file contents."""
 
-            with self.file.open(mode="r") as info_file:
+            migrate.check_and_convert_textfile(self.file)
+
+            with self.file.open(mode="r", encoding="utf-8") as info_file:
                 try:
                     info_file_content = json.load(info_file)
                 except json.JSONDecodeError as json_err:
@@ -355,8 +386,8 @@ class WorkDao:
                 "checksum": self.checksum,
             }
 
-            with self.file.open(mode="w") as info_file:
-                json.dump(info_file_content, info_file, indent="\t")
+            with self.file.open(mode="w", encoding="utf-8", newline="\n") as info_file:
+                json.dump(info_file_content, info_file, indent="\t", ensure_ascii=False)
 
         def update(self, protocol_checksum: int) -> None:
             """Update versions and protocol checksum and write to disk."""
@@ -388,7 +419,7 @@ class WorkDao:
 
         def write(self, start_time: dt.datetime) -> None:
             """Wrapper for file.open() and handler.write()"""
-            with self.file.open(mode="w") as run_file_h:
+            with self.file.open(mode="w", encoding="utf-8", newline="\n") as run_file_h:
                 run_file_h.write(start_time.strftime(DATETIME_FORMAT))
             self.cache = start_time
 
@@ -401,7 +432,9 @@ class WorkDao:
             if self.cache is not None:
                 return self.cache
 
-            with self.file.open(mode="r") as run_file_h:
+            migrate.check_and_convert_textfile(self.file)
+
+            with self.file.open(mode="r", encoding="utf-8") as run_file_h:
                 content: str = run_file_h.read()
 
             try:

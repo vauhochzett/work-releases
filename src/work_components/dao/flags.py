@@ -4,21 +4,20 @@ import json
 import pathlib
 from typing import List
 
-from work_components.consts import FLAG_FILE
-
 
 class Flags:
     """Read and modify flags."""
 
-    def __init__(self) -> None:
-        self._file: pathlib.Path = FLAG_FILE
+    def __init__(self, flag_file: pathlib.Path) -> None:
+        self._file: pathlib.Path = flag_file
         self._flags: List[str] = []
-
-        if self._file.exists():
-            self._load()
+        self._load()
 
     def _load(self) -> None:
         """Load flags into memory."""
+
+        if not self._file.exists():
+            return
 
         with self._file.open(mode="r", encoding="utf-8") as flag_file:
             try:
@@ -45,7 +44,7 @@ class Flags:
     def _write(self) -> None:
         """Write flags to disk."""
         # Ensure that the state directory exists before writing
-        self._file.parent.mkdir(exist_ok=True)
+        self._file.parent.mkdir(parents=True, exist_ok=True)
 
-        with self._file.open(mode="w", encoding="utf-8") as flag_file:
-            json.dump(self._flags, flag_file, indent="\t")
+        with self._file.open(mode="w", encoding="utf-8", newline="\n") as flag_file:
+            json.dump(self._flags, flag_file, indent="\t", ensure_ascii=False)

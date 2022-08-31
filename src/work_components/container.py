@@ -27,7 +27,7 @@ from work_components.timestamps import date_equals
 
 
 class Record:
-    """A protocol record. Invariant: start <= end"""
+    """A protocol record. Invariant: start < end"""
 
     def __init__(
         self,
@@ -36,7 +36,7 @@ class Record:
         category: Optional[str] = None,
         message: Optional[str] = None,
     ):
-        if start > end:
+        if start >= end:
             raise ValueError("Record start has to lie before its end")
         self._start = start
         self._end = end
@@ -108,10 +108,10 @@ class Record:
 
     def to_protocol_row(self) -> List[str]:
         """Create a row for a protocol file from this record."""
-        format = lambda d: d.strftime(DATETIME_FORMAT)
+        format_ = lambda d: d.strftime(DATETIME_FORMAT)
         return [
-            format(self.start),
-            format(self.end),
+            format_(self.start),
+            format_(self.end),
             self.category,
             self.message,
         ]
@@ -174,6 +174,11 @@ class Record:
             start=parse(start), end=parse(end), category=category, message=message
         )
 
+    @staticmethod
+    def one_minute_record(start: dt.datetime):
+        """Create a `Record` with the given `start` and a length of one minute."""
+        return Record(start, start + dt.timedelta(minutes=1))
+
     class UnmergeableError(Exception):
         def __init__(self, msg: str) -> None:
             super().__init__(f"Unmergeable records: {msg}")
@@ -190,7 +195,7 @@ class Record:
 
 class ProtocolMeta:
     def __init__(self):
-        self._path = "NOT_DEFINED"
+        self._path = pathlib.Path("/tmp/WORK_UNDEFINED_PATH")
         raise NotImplementedError()
 
     @property
@@ -218,7 +223,11 @@ class ProtocolMeta:
         raise NotImplementedError()
 
     @staticmethod
-    def relative_path(year: int = None, month: int = None, day: int = None) -> str:
+    def relative_path(
+        year: Optional[int] = None,
+        month: Optional[int] = None,
+        day: Optional[int] = None,
+    ) -> str:
         """
         Return any protocol path, up to an individual file.
 
@@ -265,7 +274,7 @@ class ProtocolDay(ProtocolMeta):
 
         # "If csvfile is a file object, it should be opened with newline=''."
         # See: https://docs.python.org/3/library/csv.html
-        with open(self.path, "r", newline="", encoding="utf-8") as protocol_file:
+        with self.path.open("r", newline="", encoding="utf-8") as protocol_file:
             reader = csv.reader(protocol_file)
             for row in reader:
                 try:
@@ -414,8 +423,8 @@ class ProtocolDay(ProtocolMeta):
 
         # "If csvfile is a file object, it should be opened with newline=''."
         # See: https://docs.python.org/3/library/csv.html
-        with open(self.path, "w", newline="", encoding="utf-8") as protocol_file:
-            protocol_writer = csv.writer(protocol_file, lineterminator=os.linesep)
+        with self.path.open("w", newline="", encoding="utf-8") as protocol_file:
+            protocol_writer = csv.writer(protocol_file, lineterminator="\n")
             for record in records:
                 row: List[str] = record.to_protocol_row()
                 protocol_writer.writerow(row)

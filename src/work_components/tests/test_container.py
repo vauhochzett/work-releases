@@ -9,7 +9,7 @@ from typing import List, Optional, Tuple, cast
 
 import pytest  # pylint: disable-msg=import-error
 
-import work_components.container as container
+from work_components import container
 from work_components.container import (
     ProtocolDay,
     ProtocolMeta,
@@ -215,7 +215,7 @@ def test_merge():
     )
 
     # Mergeable cases should not raise and return the expected result
-    mergeable_test_cases:Tuple[Tuple[Record, Record], Record] = [
+    mergeable_test_cases: List[Tuple[Tuple[Record, Record], Record]] = [
         (records_1, result_1),
         (records_2, result_2),
         (records_3, result_3),
@@ -714,7 +714,7 @@ def _create_protocol_day_and_its_path_and_contents(
     p_day.path.parent.mkdir(parents=True, exist_ok=True)
     if p_day.path.exists():
         raise RuntimeError("Caution: You wanted to create the same file twice!")
-    with open(p_day.path, "w", encoding="utf-8") as p_file:
+    with open(p_day.path, "w", encoding="utf-8", newline="\n") as p_file:
         p_file.writelines(contents)
 
     return p_day

@@ -5,13 +5,12 @@
 """ The DAO for the runtime configuration file. """
 
 import json
-import os
 from collections import ChainMap
-from typing import IO, Any, Dict, List, Mapping, MutableMapping
+from typing import IO, Any, Dict, List, Mapping, MutableMapping, Optional
 
 from work_components import consts, migrate, util
 from work_components.arguments import MODES
-from work_components.consts import RC_FILE_PATH
+from work_components.consts import RC_FILE
 from work_components.protocols import IFlags
 
 # When a new key is to be added:
@@ -56,7 +55,7 @@ class RC:
         },
     }
 
-    def __init__(self, user_config: Dict = None):
+    def __init__(self, user_config: Optional[Dict] = None):
         """Constructor. Initializes config with default values.
         If `user_config` is given, it will be prepended to the internal `ChainMap`."""
 
@@ -100,14 +99,20 @@ class RC:
         """Write this RC's user configuration to file."""
 
         # Data have been verified on instantiation
-        json.dump(self._user_config, rc_file, indent="\t")
+        json.dump(self._user_config, rc_file, indent="\t", ensure_ascii=False)
 
     @staticmethod
     def load(rc_file):
         # type: (IO) -> RC
         """Load an RC from file and instantiate an RC."""
 
-        user_config = json.load(rc_file)
+        try:
+            user_config = json.load(rc_file)
+        except json.JSONDecodeError as json_err:
+            raise RCError(
+                f"Invalid JSON encountered around line {json_err.lineno} – did you "
+                "forget quotes or add an (invalid) trailing comma to a list?"
+            ) from json_err
 
         if user_config.get(RC.expected_hours_k, -1) is None:
             migrate.noop_expected_hours_none()
@@ -123,12 +128,15 @@ class RC:
                         "will suffice."
                     ),
                     "\n",
-                    f'Configuration file has been updated: key "{RC.expected_hours_k}" was deleted.',
+                    (
+                        "Configuration file has been updated: key "
+                        f'"{RC.expected_hours_k}" was deleted.'
+                    ),
                     "\n",
                     prefix="  ",
                 )
             )
-            with open(RC_FILE_PATH, "w", encoding="utf-8") as rc_file_writable:
+            with RC_FILE.open("w", encoding="utf-8", newline="\n") as rc_file_writable:
                 RC(user_config).dump(rc_file_writable)
 
         return RC(user_config)
@@ -181,7 +189,7 @@ class RC:
             )
         )
 
-        with open(RC_FILE_PATH, "w", encoding="utf-8") as rc_file_writable:
+        with RC_FILE.open("w", encoding="utf-8", newline="\n") as rc_file_writable:
             self.dump(rc_file_writable)
 
     ### Static methods ###
@@ -195,17 +203,17 @@ class RC:
     def load_rc():  # -> RC
         """Load a RC. If any RC file exists, retrieve it. If not, creates a basic file."""
 
-        migrate.move_config_file(new_path=RC_FILE_PATH)
+        migrate.move_config_file(new_path=RC_FILE)
 
-        if not os.path.lexists(RC_FILE_PATH):
-            with open(RC_FILE_PATH, "w", encoding="utf-8") as rc_file:
+        if not RC_FILE.exists():
+            with RC_FILE.open("w", encoding="utf-8", newline="\n") as rc_file:
                 rc_file.write(RC.default_rc_content())
             print(
-                f"Configuration file with default values created at {RC_FILE_PATH}\n"
+                f"Configuration file with default values created at {RC_FILE}\n"
                 "  Check and edit the file with $EDITOR (work config --path).\n"
             )
 
-        with open(RC_FILE_PATH, "r", encoding="utf-8") as rc_file:
+        with RC_FILE.open("r", encoding="utf-8") as rc_file:
             return RC.load(rc_file)
 
     @staticmethod
@@ -300,7 +308,7 @@ class RC:
         if not isinstance(macros, Mapping):
             raise RCError(f'"{RC.macros_k}" expects a mapping.')
 
-        for key in macros.keys():
+        for key, value in macros.items():
             if key.startswith("-"):
                 raise RCError(f'Macros may not start with "-"; found: "{key}"')
 
@@ -309,6 +317,8 @@ class RC:
                     f'Macros may not override existing commands; found: "{key}"'
                 )
 
-        for value in macros.values():
             if not isinstance(value, str):
                 raise RCError(f"Expected a string; got: {value}")
+
+            if "  " in value:
+                raise RCError(f'Macro "{key}" contains extra spaces: "{value}"')

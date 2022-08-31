@@ -72,7 +72,7 @@ def test_recess_dao(tmp_recess_dao: RecessDao):
     vacation = [dt.date(2090, 1, 15) + dt.timedelta(days=x) for x in range(4)]
     tmp_recess_dao.add_holiday(any_date)
     tmp_recess_dao.add_reduced_hour_day(reduced_hour_date, reduced_hours)
-    tmp_recess_dao.add_vacation(vacation[0], vacation[-1])
+    tmp_recess_dao.add_vacation(vacation)
 
     # Find days again
     assert [Holiday(any_date)] == tmp_recess_dao.get_holidays(any_date.year)
@@ -99,7 +99,7 @@ def test_recess_dao_vacation_special_cases(tmp_recess_dao: RecessDao):
     """Test special cases concerning vacations, as they can vary in length and dates."""
     # Vacation covering two years
     vacation = [dt.date(2090, 12, 28) + dt.timedelta(days=x) for x in range(14)]
-    tmp_recess_dao.add_vacation(vacation[0], vacation[-1])
+    tmp_recess_dao.add_vacation(vacation)
 
     # The vacation covers two years, so we expect only the days of each year when we ask for a year.
     vacations_by_year: DefaultDict[int, List[Vacation]] = defaultdict(list)

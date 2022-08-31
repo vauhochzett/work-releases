@@ -116,21 +116,17 @@ def parse_time_period_str(argument: str) -> Tuple[int, int]:
 # date resolution and parsing #
 
 
-def resolve_date_argument(argument: str) -> dt.date:
-    """Parse the input to the date argument."""
-
-    if "today".startswith(argument):
-        return dt.date.today()
-    elif "yesterday".startswith(argument):
-        return dt.date.today() - dt.timedelta(days=1)
-
-    return parse_date_str(argument)
-
-
 def resolve_day_argument(argument: str) -> dt.date:
-    """Parse the input to the day argument."""
+    """Parse the input to the day argument. Accepts dates and day names."""
+
     if not argument:
         raise ValueError("Empty day argument is not parseable.")
+
+    try:
+        return parse_date_str(argument)
+    except ValueError:
+        # Not parseable as date, so it must be a day name.
+        pass
 
     yesterday: dt.date = dt.date.today() - dt.timedelta(days=1)
     last_seven_days: List[dt.date] = util.get_period(
@@ -139,12 +135,19 @@ def resolve_day_argument(argument: str) -> dt.date:
     # Double-check that we have selected a full week
     assert sorted([d.weekday() for d in last_seven_days]) == list(range(7))
 
-    match: Optional[dt.date] = None
-    argument = argument.casefold()
-    for day in last_seven_days:
-        day_name: str = day.strftime("%A").casefold()
+    today_yesterday: List[Tuple[str, dt.date]] = [
+        ("today", dt.date.today()),
+        ("yesterday", dt.date.today() - dt.timedelta(days=1)),
+    ]
 
-        # Full match
+    day_list: List[Tuple[str, dt.date]] = today_yesterday + [
+        (day.strftime("%A").casefold(), day) for day in last_seven_days
+    ]
+
+    match: Optional[Tuple[str, dt.date]] = None
+    argument = argument.casefold()
+    for day_name, day in day_list:
+        # Full match – names are unique
         if argument == day_name:
             return day
 
@@ -155,13 +158,14 @@ def resolve_day_argument(argument: str) -> dt.date:
         # Partial match: only accept if unambiguous
         if match is not None:
             raise ValueError(
-                f'Argument "{argument}" matches more than one day of the week'
+                f'Argument "{argument}" is ambiguous, as it matches at least two '
+                f'options: "{match[0]}" and "{day_name}"'
             )
-        match = day
+        match = (day_name, day)
 
     if match is None:
         raise ValueError(f'Argument "{argument}" does not match any day of the week')
-    return match
+    return match[1]
 
 
 def parse_date_str(argument: str) -> dt.date:
