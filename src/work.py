@@ -199,13 +199,13 @@ class Work:
     def get_single_time(self, args) -> dt.datetime:
         """Resolve the single time argument (start, stop, switch)."""
 
-        allowed_names = [START_NAME, STOP_NAME, SWITCH_NAME]
+        allowed_modes: Dict[str, List[str]] = dict()
         # Also add aliases for the modes, as they are not replaced on the command line.
-        for mode_name in allowed_names.copy():  # List is modified in the loop => copy.
-            if mode_name in self.configuration.aliases:
-                allowed_names.extend(self.configuration.aliases[mode_name])
+        for mode in [START_NAME, STOP_NAME, SWITCH_NAME]:
+            allowed_modes[mode] = [mode] + self.configuration.aliases.get(mode, [])
 
-        if args.mode not in allowed_names:
+        # `chain.from_iterable()` joins together iterables in an iterable.
+        if args.mode not in chain.from_iterable(allowed_modes.values()):
             raise ValueError("Expecting start, stop, or switch mode!")
 
         time_arg = args.time
@@ -213,11 +213,11 @@ class Work:
         # start and stop do not allow a date other than today
         baseline_date: dt.date = dt.date.today()
         rounding_mode: dt_parse.RoundingMode = dt_parse.RoundingMode.DOWN
-        if args.mode == STOP_NAME:
+        if args.mode in allowed_modes[STOP_NAME]:
             rounding_mode = dt_parse.RoundingMode.UP
 
         # Only start should understand "again"
-        if args.mode == START_NAME and time_arg == "again":
+        if args.mode in allowed_modes[START_NAME] and time_arg == "again":
             entries_today: List[Record] = self.dao.get_entries(date=dt.date.today())
             if not entries_today:
                 raise ValueError(
@@ -467,10 +467,12 @@ class Work:
                 + "Requested stop date: {}".format(end_time.strftime("%d.%m.%Y")),
             )
 
-        if end_time < start_time:
+        if end_time <= start_time:
             raise InvalidOperationWarning.cant(
                 operation,
-                f"requested end time is before the start time {self._readable_dt(start_time)}",
+                "end time ({}) must be after start time ({})".format(
+                    self._readable_dt(end_time), self._readable_dt(start_time)
+                ),
             )
 
         if not force and self.dao.has_entry(start_time=start_time, end_time=end_time):

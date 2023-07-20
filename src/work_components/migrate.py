@@ -122,7 +122,7 @@ Improved listing of free days in "free-days --list" """,
             "101": """Skip interactive selection (edit, remove) with --all or --last
 Filtering applies smart case
 Day names and dates can be used interchangeably
-Overlapping work-free days are handled""",
+Flags --date and -D are deprecated""",
         }
     }
 
