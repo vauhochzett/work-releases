@@ -1,8 +1,8 @@
 [tool.poetry]
-name = "work-time-log"
-version = "0.101.1"
+name = "work"
+version = "1.0.0"
 description = "Manual time tracking via a CLI that works similarly to git."
-authors = ["Valentin <noemail@example.com>"]
+authors = ["vauhochzett <vauhoch@zett.cc>"]
 readme = "README.md"
 homepage = "https://vauhoch.zett.cc/work/"
 packages = [
