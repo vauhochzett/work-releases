@@ -393,20 +393,20 @@ class Work:
                 "stop work", "no run is currently active"
             )
 
+        if end_time == start_time:
+            self.dao.cancel_run()
+            raise InvalidOperationWarning(
+                "End time is identical to start time – run cancelled."
+            )
+
         self._can_i_add_this(
             start_time=start_time, end_time=end_time, operation="stop work"
         )
 
-        if end_time == start_time:
-            self.dao.cancel_run()
-            print("End time is identical to start time – run cancelled.")
-            return 0.0
-
         # Preconditions met: Run can be stopped.
         if not dry_run:
             self.dao.stop_run(end_time=end_time, category=category, message=message)
-            return Record(start=start_time, end=end_time).get_minutes()
-        return 0.0
+        return util.minutes_difference(start=start_time, end=end_time)
 
     # add #
 
@@ -424,10 +424,6 @@ class Work:
             operation="add entry",
             force=args.force,
         )
-
-        if end_time == start_time:
-            print("End time is identical to start time – did nothing.")
-            return
 
         if not args.dry_run:
             self.dao.add_protocol_entry(

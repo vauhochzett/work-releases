@@ -119,11 +119,14 @@ def print_whats_new_in(version: str, flags: IFlags):
 Configuration file location moved to match XDG Base Directory Specification
 Force rounding with arguments "now+", "now-", or prevent with "now!"
 Improved listing of free days in "free-days --list" """,
-            "101": """Skip interactive selection (edit, remove) with --all or --last
+        },
+        "1": {
+            "0": """New name on PyPI: work-time-log is now work!
+Skip interactive selection (edit, remove) with --all or --last
 Filtering applies smart case
 Day names and dates can be used interchangeably
 Flags --date and -D are deprecated""",
-        }
+        },
     }
 
     major, minor, *_ = version.split(".")
