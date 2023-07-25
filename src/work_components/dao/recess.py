@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-""" The DAO for the recess files. """
+"""The DAO for the recess files."""
 
 import datetime as dt
 import json
@@ -82,20 +82,6 @@ class ReducedHourDay(Recess):
         self.hours = hours
 
 
-@dataclass
-class AssociatedRecess:
-    """Container to carry the associated recess day(s) for a date."""
-
-    holiday: Optional[Holiday] = None
-    vacation: Optional[Vacation] = None
-    reduced_hour_day: Optional[ReducedHourDay] = None
-
-    @property
-    def empty(self):
-        """Return if instance is empty, meaning no recess day is recorded."""
-        return self == AssociatedRecess()
-
-
 class ExistsError(Exception):
     """Exception that denotes that a recess day exists already."""
 
@@ -144,6 +130,11 @@ class RecessFile:
             for vaca_day in vf_json[RecessFile.vacations_k]
         ]
 
+    @property
+    def recess(self) -> Iterable[Recess]:
+        """Iterate over stored recess containers of any type."""
+        yield from chain(self.holidays, self.reduced_hour_days, self.vacations)
+
     def add_any(self, container: List, add_us: List):
         """Add any type of recess day."""
         if container and add_us:
@@ -151,7 +142,7 @@ class RecessFile:
 
         if exist := [
             rec.date
-            for rec in chain(self.holidays, self.reduced_hour_days, self.vacations)
+            for rec in self.recess
             if rec.date in list(map(lambda obj: obj.date, add_us))
         ]:
             raise ExistsError(
@@ -275,23 +266,17 @@ class RecessDao:
         for date in dates:
             self._get(year=date.year).remove(date=date)
 
-    def get_recess_for(self, date: dt.date) -> AssociatedRecess:
-        """Return all associated recess objects for the given date."""
-        associated_recess = AssociatedRecess()
+    def get_recess_for(self, date: dt.date) -> Optional[Recess]:
+        """Return the associated recess for the given date if it exists."""
         r_file: RecessFile = self._get(year=date.year)
 
-        its_rhds = list(filter(lambda d: d.date == date, r_file.reduced_hour_days))
-        if len(its_rhds) > 1:
-            raise ExistsError(f"Multiple reduced days found for {date}")
+        its_recess: List[Recess] = [day for day in r_file.recess if day.date == date]
 
-        if len(its_rhds) == 1:
-            associated_recess.reduced_hour_day = its_rhds[0]
+        # We assume that each day can have at most one associated recess.
+        if len(its_recess) > 1:
+            raise ExistsError(f"Multiple free days found for {date}")
 
-        if (holiday := Holiday(date=date)) in r_file.holidays:
-            associated_recess.holiday = holiday
-        if (vacation := Vacation(date=date)) in r_file.vacations:
-            associated_recess.vacation = vacation
-        return associated_recess
+        return its_recess[0] if its_recess else None
 
     def reduced_hours(self, date: dt.date) -> Optional[float]:
         """
@@ -301,12 +286,12 @@ class RecessDao:
 
         Returns None if hours are not reduced on the given day.
         """
-        associated_recess: AssociatedRecess = self.get_recess_for(date)
-        if associated_recess.empty:
+        associated_recess: Optional[Recess] = self.get_recess_for(date)
+        if associated_recess is None:
             return None
 
-        if associated_recess.reduced_hour_day is not None:
-            return associated_recess.reduced_hour_day.hours
+        if isinstance(associated_recess, ReducedHourDay):
+            return associated_recess.hours
 
         # Has holiday or vacation
         return 0

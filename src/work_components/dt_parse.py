@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-""" Smart date/time parsing """
+"""Smart date/time parsing"""
 
 import datetime as dt
 import re
@@ -7,6 +7,7 @@ from enum import Enum
 from typing import List, Optional, Tuple
 
 from work_components import util
+from work_components.timestamps import Timestamp
 
 
 class RoundingMode(Enum):
@@ -27,7 +28,7 @@ def resolve_time_argument(
 
     Important: This function only understands mode-agnostic times."""
 
-    # Custom Rounding: now-, now+, now! (now-/+ rundet immer ab/auf; now! rundet nicht)
+    # Custom Rounding: now-, now+, now! (now-/+ always runds down/up; now! does not round)
     if argument.startswith("now"):
         baseline_time = dt.datetime.now().replace(second=0, microsecond=0).time()
         baseline_datetime = dt.datetime.combine(baseline_date, baseline_time)
@@ -47,8 +48,8 @@ def resolve_time_argument(
 
         return round_time(baseline_datetime, rounding_mode)
 
-    parsed_time = parse_time_str(argument)
-    return dt.datetime.combine(baseline_date, parsed_time)
+    parsed_time: Timestamp = parse_time_str(argument)
+    return parsed_time.combined(baseline_date)
 
 
 def round_time(
@@ -81,7 +82,7 @@ def round_time(
     return baseline_datetime + offset
 
 
-def parse_time_str(argument: str) -> dt.time:
+def parse_time_str(argument: str) -> Timestamp:
     """
     Return the time corresponding to the given string.
     Possible inputs:
@@ -103,13 +104,12 @@ def parse_time_str(argument: str) -> dt.time:
     hour = int(match.group(1))
     minute = int(match.group(2))
 
-    return dt.time(hour=hour, minute=minute)
+    return Timestamp(hour=hour, minute=minute)
 
 
 def parse_time_period_str(argument: str) -> Tuple[int, int]:
     """Return the hours and minutes of a period denoted as H:M."""
-    time: dt.time = parse_time_str(argument)
-    assert time.second == 0
+    time: Timestamp = parse_time_str(argument)
     return time.hour, time.minute
 
 

@@ -6,7 +6,7 @@
 	"configurations": [
 		{
 			"name": "start work",
-			"type": "python",
+			"type": "debugpy",
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
@@ -14,11 +14,14 @@
 				"-d",
 				"start",
 				"now"
-			]
+			],
+			"env": {
+				"WORK_DEBUG": "true"
+			}
 		},
 		{
 			"name": "stop work",
-			"type": "python",
+			"type": "debugpy",
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
@@ -26,22 +29,28 @@
 				"-d",
 				"stop",
 				"now"
-			]
+			],
+			"env": {
+				"WORK_DEBUG": "true"
+			}
 		},
 		{
 			"name": "work status",
-			"type": "python",
+			"type": "debugpy",
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
 			"args": [
 				"-d",
 				"status"
-			]
+			],
+			"env": {
+				"WORK_DEBUG": "true"
+			}
 		},
 		{
 			"name": "work list --date 12.",
-			"type": "python",
+			"type": "debugpy",
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
@@ -50,11 +59,14 @@
 				"list",
 				"--date",
 				"12."
-			]
+			],
+			"env": {
+				"WORK_DEBUG": "true"
+			}
 		},
 		{
 			"name": "work list --period 1.1.1900 31.12.2100",
-			"type": "python",
+			"type": "debugpy",
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
@@ -64,22 +76,28 @@
 				"--period",
 				"1.1.1900",
 				"31.12.2100"
-			]
+			],
+			"env": {
+				"WORK_DEBUG": "true"
+			}
 		},
 		{
 			"name": "work hours",
-			"type": "python",
+			"type": "debugpy",
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
 			"args": [
 				"-d",
 				"hours"
-			]
+			],
+			"env": {
+				"WORK_DEBUG": "true"
+			}
 		},
 		{
 			"name": "work hours --target 1",
-			"type": "python",
+			"type": "debugpy",
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
@@ -88,11 +106,14 @@
 				"hours",
 				"-t",
 				"1"
-			]
+			],
+			"env": {
+				"WORK_DEBUG": "true"
+			}
 		},
 		{
 			"name": "work hours -db8u 23",
-			"type": "python",
+			"type": "debugpy",
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
@@ -101,22 +122,28 @@
 				"hours",
 				"-db8u",
 				"23"
-			]
+			],
+			"env": {
+				"WORK_DEBUG": "true"
+			}
 		},
 		{
 			"name": "work edit",
-			"type": "python",
+			"type": "debugpy",
 			"request": "launch",
 			"program": "${workspaceFolder}/work.py",
 			"console": "integratedTerminal",
 			"args": [
 				"-d",
 				"edit"
-			]
+			],
+			"env": {
+				"WORK_DEBUG": "true"
+			}
 		},
 		{
 			"name": "pytest",
-			"type": "python",
+			"type": "debugpy",
 			"request": "launch",
 			"module": "pytest",
 			"cwd": "${workspaceRoot}",
@@ -124,17 +151,19 @@
 		},
 		{
 			"name": "Python: Current File (Integrated Terminal)",
-			"type": "python",
+			"type": "debugpy",
 			"request": "launch",
 			"program": "${file}",
 			"console": "integratedTerminal"
 		},
 		{
 			"name": "Python: Remote Attach",
-			"type": "python",
+			"type": "debugpy",
 			"request": "attach",
-			"port": 5678,
-			"host": "localhost",
+			"connect": {
+				"port": 5678,
+				"host": "localhost",
+			},
 			"pathMappings": [
 				{
 					"localRoot": "${workspaceFolder}",
@@ -144,14 +173,14 @@
 		},
 		{
 			"name": "Python: Module",
-			"type": "python",
+			"type": "debugpy",
 			"request": "launch",
 			"module": "enter-your-module-name-here",
 			"console": "integratedTerminal"
 		},
 		{
 			"name": "Python: Django",
-			"type": "python",
+			"type": "debugpy",
 			"request": "launch",
 			"program": "${workspaceFolder}/manage.py",
 			"console": "integratedTerminal",
@@ -164,7 +193,7 @@
 		},
 		{
 			"name": "Python: Flask",
-			"type": "python",
+			"type": "debugpy",
 			"request": "launch",
 			"module": "flask",
 			"env": {
@@ -179,7 +208,7 @@
 		},
 		{
 			"name": "Python: Current File (External Terminal)",
-			"type": "python",
+			"type": "debugpy",
 			"request": "launch",
 			"program": "${file}",
 			"console": "externalTerminal"

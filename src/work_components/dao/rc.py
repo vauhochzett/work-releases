@@ -2,16 +2,15 @@
 
 # pylint: disable-msg=invalid-name
 
-""" The DAO for the runtime configuration file. """
+"""The DAO for the runtime configuration file."""
 
 import json
 from collections import ChainMap
-from typing import IO, Any, Dict, List, Mapping, MutableMapping, Optional
+from typing import IO, Any, Callable, Dict, List, Mapping, MutableMapping, Optional
 
-from work_components import consts, migrate, util
+from work_components import consts
 from work_components.arguments import MODES
 from work_components.consts import RC_FILE
-from work_components.protocols import IFlags
 
 # When a new key is to be added:
 # - Add key string as class variable
@@ -114,83 +113,7 @@ class RC:
                 "forget quotes or add an (invalid) trailing comma to a list?"
             ) from json_err
 
-        if user_config.get(RC.expected_hours_k, -1) is None:
-            migrate.noop_expected_hours_none()
-            del user_config[RC.expected_hours_k]
-            print(
-                util.wrap_and_indent(
-                    "\n",
-                    (
-                        f'Found value "null" for key "{RC.expected_hours_k}" in'
-                        "configuration file. Since v0.100, you do not need to "
-                        'explicitly set a configuration item to "None" to force'
-                        "use of the default config. Instead, omitting the item "
-                        "will suffice."
-                    ),
-                    "\n",
-                    (
-                        "Configuration file has been updated: key "
-                        f'"{RC.expected_hours_k}" was deleted.'
-                    ),
-                    "\n",
-                    prefix="  ",
-                )
-            )
-            with RC_FILE.open("w", encoding="utf-8", newline="\n") as rc_file_writable:
-                RC(user_config).dump(rc_file_writable)
-
         return RC(user_config)
-
-    def migrate(self, flags: IFlags) -> None:
-        """Optional migrations for convenience."""
-
-        # <MIGRATE-aliases> functionality. To be removed in v0.103!
-        migration_flag: str = "rc:aliases_migrated"
-        if flags.is_set(migration_flag):
-            return
-
-        migrated: bool = False
-        if RC.aliases_k not in self._user_config:
-            migrate.noop_no_aliases_set()
-            self._user_config[RC.aliases_k] = {
-                "switch": ["pause"],
-                "status": ["s"],
-                "hours": ["h"],
-                "list": ["ls"],
-                "edit": ["e"],
-                "remove": ["rm"],
-                "free-days": ["recess"],
-            }
-            migrated = True
-        if RC.macros_k not in self._user_config:
-            self._user_config[RC.macros_k] = {
-                "day": "list --include-active --with-breaks --list-empty",
-                "macros": "config --see macros",
-            }
-            migrated = True
-
-        flags.set(migration_flag)
-        if not migrated:
-            return
-
-        print(
-            util.wrap_and_indent(
-                "\n",
-                (
-                    "Found unconfigured aliases/macros. Since v0.100, aliases "
-                    "can be configured via the configuration file. Not all "
-                    "existing aliases will be migrated, therefore the old "
-                    "aliases/macros were added to your user configuration."
-                ),
-                "\n",
-                "Configuration file has been updated: aliases were added.",
-                "\n",
-                prefix="  ",
-            )
-        )
-
-        with RC_FILE.open("w", encoding="utf-8", newline="\n") as rc_file_writable:
-            self.dump(rc_file_writable)
 
     ### Static methods ###
 
@@ -202,8 +125,6 @@ class RC:
     @staticmethod
     def load_rc():  # -> RC
         """Load a RC. If any RC file exists, retrieve it. If not, creates a basic file."""
-
-        migrate.move_config_file(new_path=RC_FILE)
 
         if not RC_FILE.exists():
             with RC_FILE.open("w", encoding="utf-8", newline="\n") as rc_file:
@@ -230,17 +151,15 @@ class RC:
             if k not in expected_keys:
                 raise RCError(f'Unexpected key "{k}"')
 
-        # Verify expected_hours
-        if RC.expected_hours_k in data:
-            RC._verify_expected_hours(data[RC.expected_hours_k])
+        verifiers: Dict[str, Callable] = {
+            RC.expected_hours_k: RC._verify_expected_hours,
+            RC.aliases_k: RC._verify_aliases,
+            RC.macros_k: RC._verify_macros,
+        }
 
-        # Verify aliases
-        if RC.aliases_k in data:
-            RC._verify_aliases(data[RC.aliases_k])
-
-        # Verify macros
-        if RC.macros_k in data:
-            RC._verify_macros(data[RC.macros_k])
+        for key, verifier in verifiers.items():
+            if key in data:
+                verifier(data[key])
 
     @staticmethod
     def _verify_expected_hours(expected_hours) -> None:

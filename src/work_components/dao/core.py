@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 
-""" The DAO for the work module. """
+"""The DAO for the work module."""
 
 import datetime as dt
 import json
 import pathlib
 import zlib
+from types import SimpleNamespace
 from typing import Dict, List, Optional, Tuple
 
+import work_components.dt_format as dt_format
 from work_components import migrate
 from work_components.consts import (
     DATETIME_FORMAT,
@@ -24,6 +26,7 @@ from work_components.container import (
     ProtocolRange,
     Record,
 )
+from work_components.timestamps import Timestamp
 
 
 class WorkDao:
@@ -55,36 +58,45 @@ class WorkDao:
         # We assume existence of the root directory in many operations.
         self._ensure_work_dir_exists()
 
-    ### <MIGRATE-encoding> To be removed in v0.104 ###
+    ### <MIGRATE-midnight> To be removed in v1.3 ###
 
-    def migrate_records_encoding(self, flags):
-        """Unify records files to UTF-8 and \\n line terminator."""
-        migrate.noop_records_encoding()
+    def migrate_records_touching_midnight(self, end_lower_bound: Timestamp):
+        """Extend records touching midnight to end at 24:00."""
+        migrate.noop_records_midnight()
 
-        records_migrated_flag = "dao:records_converted_to_utf8"
-        if flags.is_set(records_migrated_flag):
-            return
-        flags.set(records_migrated_flag)
-
-        print("Converting records files to UTF-8 encoding and \\n newline character...")
+        print("Extending records...")
 
         # Iterate complete protocol
         protocol = self._load_protocol()
-        current_year: int = 0
         pday: ProtocolDay
-        print("  Converting:", end="")
         for pday in protocol.days:
-            if pday.date.year != current_year:
-                check = "✔"
-                if current_year == 0:
-                    check = ""
-                current_year = pday.date.year
-                print(f"{check} {current_year} ", end="", flush=True)
-            if entries := pday.entries:
-                # pylint: disable-msg=protected-access
-                pday._write_out(entries)
+            relative_bound: dt.datetime = end_lower_bound.combined(pday.date)
+            assert relative_bound.date() == pday.date
 
-        print("✔\n  Conversion done.")
+            if not pday.entries:
+                continue
+            last = pday.entries[-1]
+            midnight = (last.start + dt.timedelta(days=1)).replace(hour=0, minute=0)
+            if last.end < relative_bound or last.end >= midnight:
+                continue
+
+            last = pday.entries[-1]
+            edited = Record(
+                last.start,
+                midnight,
+                category=last.category,
+                message=last.message,
+            )
+            pday.replace(last, edited)
+            print(
+                f"✔ Edited {pday.date.strftime(dt_format.DATE_FORMAT)}: "
+                f"Last entry extended from {dt_format.readable_t(last.end)} "
+                f"to {dt_format.readable_t(edited.end, edited.start)}"
+            )
+
+        # Update the edit time and checksum
+        self.update_info_file()
+        print("\nConversion done.")
 
     ### Interface ###
 
@@ -98,15 +110,28 @@ class WorkDao:
 
         self.run_file.write(start_time)
 
-    def stop_run(self, end_time: dt.datetime, category: str, message: str) -> None:
+    def stop_run(
+        self, end_time: dt.datetime, category: str, message: str, force: bool = False
+    ) -> None:
         """Stop a run at the given time. Raises on invalid operation."""
 
         start_time = self.get_start_time()
         if start_time is None:
             raise RuntimeError("Tried to stop, but no run is active!")
 
-        self.add_protocol_entry(start_time, end_time, category, message)
+        self.add_protocol_entry(start_time, end_time, category, message, force)
         self.run_file.unlink()
+
+    def invalid_start_and_end_error(
+        self, start_time: dt.datetime, end_time: dt.datetime
+    ) -> Optional[str]:
+        """Returns an error message if the combination of start and end is invalid."""
+        if end_time <= start_time:
+            return "end time must be after start time"
+
+        # Ensure that start and end lie at most one calendar day apart.
+        if end_time.date() not in [sd := start_time.date(), sd + dt.timedelta(days=1)]:
+            return "a run end may not lie more than one calendar day after its start"
 
     def add_protocol_entry(
         self,
@@ -121,29 +146,18 @@ class WorkDao:
         Checks validity of the info file and updates it after write.
         """
 
-        if not start_time < end_time:
-            raise ValueError("End time is not after start time!")
-
-        if start_time.date() != end_time.date():
-            raise ValueError("Start and end lie on different dates!")
+        if self.invalid_start_and_end_error(start_time, end_time) is not None:
+            raise ValueError("Invalid combination of start and end time!")
 
         if not force and self.has_entry(start_time=start_time, end_time=end_time):
-            raise RuntimeError("Given time(s) overlap with existing protocol entry")
+            raise RuntimeError("Given time(s) overlap with existing protocol entry!")
 
-        # Both start and end lie on the same day, so we can just use one date
-        their_date: dt.date = start_time.date()
+        # If start end end lie on different dates, the factory splits them up.
+        records = Record.split_by_date(start_time, end_time, category, message)
 
-        protocol_day: ProtocolDay = self._load_protocol_date(their_date)
-
-        protocol_day.add(
-            Record(
-                start=start_time,
-                end=end_time,
-                category=category,
-                message=message,
-            ),
-            force=force,
-        )
+        for record in records:
+            protocol_day: ProtocolDay = self._load_protocol_date(record.date)
+            protocol_day.add(record=record, force=force)
 
         # Update the edit time and checksum
         self.update_info_file()
@@ -179,9 +193,11 @@ class WorkDao:
         start_date: dt.date = start_time.date()
         end_date: dt.date = end_time.date()
 
+        # This comparison works even with our looser definition of "same date".
         if start_date > end_date:
             raise ValueError("Start date lies after end date!")
 
+        # We can "forget" the 0:00 case, as the start time only affects upcoming days.
         current_date: dt.date = start_date
         protocol_days: List[ProtocolDay] = []
         # Add all days covered by start and end time.
@@ -194,7 +210,7 @@ class WorkDao:
             for record in protocol_day.entries:
                 # "Touching" of entries (so start_time == existing_end or
                 # end_time == existing_start) is allowed
-                if record.overlaps(Record(start=start_time, end=end_time)):
+                if record.overlaps(SimpleNamespace(start=start_time, end=end_time)):
                     return True
 
         return False
@@ -361,17 +377,8 @@ class WorkDao:
         def load(self) -> None:
             """Load and store info file contents."""
 
-            migrate.check_and_convert_textfile(self.file)
-
             with self.file.open(mode="r", encoding="utf-8") as info_file:
-                try:
-                    info_file_content = json.load(info_file)
-                except json.JSONDecodeError as json_err:
-                    if migrate.upgrade_info_file(info_file, self.update):
-                        return self.load()
-                    raise IOError(
-                        f"Invalid info file at {self.file.resolve()}"
-                    ) from json_err
+                info_file_content = json.load(info_file)
 
             self.program_version = info_file_content["program version"]
             self.records_version = info_file_content["records format version"]
@@ -431,8 +438,6 @@ class WorkDao:
             """
             if self.cache is not None:
                 return self.cache
-
-            migrate.check_and_convert_textfile(self.file)
 
             with self.file.open(mode="r", encoding="utf-8") as run_file_h:
                 content: str = run_file_h.read()

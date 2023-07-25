@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-""" Protocol wrappers """
+"""Protocol wrappers"""
 
 import atexit
 import csv
@@ -12,7 +12,8 @@ import shutil
 import tempfile
 from typing import Iterable, List, Optional
 
-from work_components import migrate, util
+import work_components.timestamps as ts
+from work_components import util
 from work_components.consts import (
     DATETIME_FORMAT,
     DAY_FILE_PATTERN,
@@ -21,13 +22,12 @@ from work_components.consts import (
     TIME_FORMAT,
     YEAR_DIR_PATTERN,
 )
-from work_components.timestamps import date_equals
 
 ### Record container classes ###
 
 
 class Record:
-    """A protocol record. Invariant: start < end"""
+    """A protocol record. Invariant: start <= end"""
 
     def __init__(
         self,
@@ -36,8 +36,10 @@ class Record:
         category: Optional[str] = None,
         message: Optional[str] = None,
     ):
-        if start >= end:
-            raise ValueError("Record start has to lie before its end")
+        if start > end:
+            raise ValueError("Record start has to lie before its end!")
+        if not ts.date_equals(start, end):
+            raise ValueError("Record start date has to equal its end date!")
         self._start = start
         self._end = end
         self._category = category.strip() if category else ""
@@ -54,9 +56,7 @@ class Record:
     @property
     def date(self) -> dt.date:
         """This record's date. Raises if start date != end date."""
-        if self.start.date() != self.end.date():
-            raise ValueError("Record end date differs from start date!")
-        return self.start.date()
+        return ts.single_shared_date(self.start, self.end)
 
     @property
     def category(self) -> str:
@@ -108,19 +108,21 @@ class Record:
 
     def to_protocol_row(self) -> List[str]:
         """Create a row for a protocol file from this record."""
-        format_ = lambda d: d.strftime(DATETIME_FORMAT)
         return [
-            format_(self.start),
-            format_(self.end),
+            self.start.strftime(DATETIME_FORMAT),
+            self.end.strftime(DATETIME_FORMAT),
             self.category,
             self.message,
         ]
 
     def strftime(self, format_s: str) -> str:
         """Formatted start and end."""
-        return "{} – {}".format(
-            self.start.strftime(format_s), self.end.strftime(format_s)
-        )
+        end_formatted: str = self.end.strftime(format_s)
+        # If the end date lies after the start date, format the hour relative to start
+        if self.end.date() == (self.start.date() + dt.timedelta(days=1)):
+            hour_formatted = f"{self.end.hour + 24:0>2}"
+            end_formatted = self.end.strftime(format_s.replace("%H", hour_formatted))
+        return "{} – {}".format(self.start.strftime(format_s), end_formatted)
 
     def strf(self, format_s: str) -> str:
         """Formatted Record."""
@@ -156,7 +158,6 @@ class Record:
         Parse one row of a protocol file in the form of
         ["start", "end", "category", "message"].
         """
-        migrate.raise_old_protocol_version(row)
 
         if len(row) != 4:
             raise Record.CorruptedProtocolRowError(
@@ -169,15 +170,36 @@ class Record:
         message: str
         start, end, category, message = row
 
-        parse = lambda x: dt.datetime.strptime(x, DATETIME_FORMAT)
         return Record(
-            start=parse(start), end=parse(end), category=category, message=message
+            start=dt.datetime.strptime(start, DATETIME_FORMAT),
+            end=dt.datetime.strptime(end, DATETIME_FORMAT),
+            category=category,
+            message=message,
         )
 
     @staticmethod
     def one_minute_record(start: dt.datetime):
         """Create a `Record` with the given `start` and a length of one minute."""
         return Record(start, start + dt.timedelta(minutes=1))
+
+    @staticmethod
+    def split_by_date(start, end, category=None, message=None):
+        # type: (dt.datetime, dt.datetime, Optional[str], Optional[str]) -> List[Record]
+        """Create valid Record instances even if the given `start` and `end` lie on
+        different dates by splitting the timeframe up by date."""
+        if ts.date_equals(start, end):
+            return [Record(start, end, category, message)]
+
+        if end.date() < start.date():
+            raise ValueError("End date may not lie before start date!")
+
+        records: List[Record] = []
+        while start.date() < end.date():
+            split = start.replace(day=start.day + 1, hour=0, minute=0)
+            records.append(Record(start, split, category, message))
+            start = split
+        records.append(Record(start, end, category, message))
+        return records
 
     class UnmergeableError(Exception):
         def __init__(self, msg: str) -> None:
@@ -278,8 +300,7 @@ class ProtocolDay(ProtocolMeta):
             reader = csv.reader(protocol_file)
             for row in reader:
                 try:
-                    record = Record.from_protocol_row(row)
-                    self._raise_if_invalid_for_me(record)
+                    record = self._try_parse_from_row(row)
                 except Record.CorruptedProtocolRowError as err:
                     raise IOError(f"{err}\n  In: {self.path}") from err
                 entries.append(record)
@@ -289,12 +310,15 @@ class ProtocolDay(ProtocolMeta):
 
         return entries
 
-    def _raise_if_invalid_for_me(self, record: Record):
+    def _try_parse_from_row(self, row: List[str]) -> Record:
         """Check if the record matches this ProtocolDay and raise if not."""
-        if not date_equals(record.start, self.date):
+        try:
+            record = Record.from_protocol_row(row)
+        except ValueError as err:
+            raise Record.CorruptedProtocolRowError(str(err))
+        if not ts.date_equals(record.start, self.date):
             raise Record.CorruptedProtocolRowError("date does not match file path")
-        if not date_equals(record.start, record.end):
-            raise Record.CorruptedProtocolRowError("start and end date differ")
+        return record
 
     def add(self, record: Record, force: bool = False) -> None:
         """
@@ -303,7 +327,7 @@ class ProtocolDay(ProtocolMeta):
         force: Overwrite existing entries if necessary.
         """
 
-        if record.start.date() != self.date or record.end.date() != self.date:
+        if not ts.date_equals(record.date, self.date):
             raise IOError("Given start or end time lie on a different day!")
 
         entries: List[Record] = self.entries
@@ -313,12 +337,7 @@ class ProtocolDay(ProtocolMeta):
         try:
             entries_processed: List[Record] = sort_and_merge(entries)
         except OverlapError as ovl_err:
-            ovl_err.message = (
-                "Overlapping entries detected – please fix manually. Offending records:\n"
-                f"  {ovl_err.left.strf(TIME_FORMAT)}\n"
-                f"  {ovl_err.right.strf(TIME_FORMAT)}\n"
-                f"In file: {self.path}"
-            )
+            ovl_err.message = ovl_err.message + f"\nIn file: {self.path}"
             raise ovl_err
 
         self._write_out(records=entries_processed)
@@ -584,15 +603,14 @@ class OverlapError(ValueError):
         super().__init__()
         self.left = left
         self.right = right
-        self.message = f"Overlapping entries: {left} / {right}"
+        self.message = (
+            "Overlapping entries detected – please fix manually. Offending records:\n"
+            f"  {left.strf(TIME_FORMAT)}\n"
+            f"  {right.strf(TIME_FORMAT)}"
+        )
 
     def __str__(self) -> str:
         return self.message
-
-        # (
-        #         "Overlapping entries detected – please fix manually. "
-        #         f"Offending records:\n  {last_record}\n  {next_record}"
-        #     )
 
 
 def sort_and_merge(entries: List[Record], output: bool = True) -> List[Record]:

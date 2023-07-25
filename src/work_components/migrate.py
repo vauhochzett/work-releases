@@ -1,114 +1,80 @@
 """Temporary migration code between program versions."""
 
-import codecs
-import pathlib
-import re
 import textwrap
-from typing import Dict
+from typing import Dict, Optional
 
-from work_components import consts
-from work_components.protocols import IFlags
+from work_components import dt_parse
+from work_components.protocols import IFlags, IMigratable
+from work_components.timestamps import Timestamp
+from work_components.util import Color
 
-# Remove in v0.103 #
-
-
-def noop_no_aliases_set():
-    """Mark migration of aliases to new configurable mode. Does nothing to reduce complexity."""
+# <MIGRATE-midnight> Added in v1.1, to be removed in v1.3 #
 
 
-def move_config_file(new_path: pathlib.Path):
-    """Move config file to expected path."""
-    old_path = pathlib.Path("~/.workrc").expanduser()
-    if not old_path.exists():
+def offer_midnight_migration_if_not_denied(flags: IFlags, dao: IMigratable):
+    """Hint at migrate functionality if that was not denied."""
+    migration_flag: str = "migrate:records_touching_midnight"
+    if flags.is_set(migration_flag):
         return
 
-    if new_path.exists():
-        print(
-            f'Configuration file is now at "{new_path}", but obsolescent file '
-            f'"{old_path}" was found; you can safely remove the latter.'
-        )
-        return
-
-    # <Windows-specific> ~/.config does not exist by default
-    if not new_path.parent.exists():
-        new_path.parent.mkdir(parents=True)
-
-    old_path.rename(new_path)
     print(
         textwrap.indent(
-            f"\nImportant – your configuration file was moved!\n"
-            f"  Old path: {old_path}\n"
-            f"  New path: {new_path}\n"
-            "See release notes of v0.100 for more information.\n",
-            "  ",
+            "\nNote: work now handles runs that end at or extend beyond midnight.\n\n"
+            "If you have previously worked around the missing functionality by\n"
+            "ending runs at, e.g., 23:59, they can be automatically migrated.\n\n",
+            prefix="  ",
+        )
+        + (
+            "Press [Enter] to ask again on next startup,\n"
+            'Enter "deny" to permanently disable this message, or\n'
+            'Enter "migrate" to start migration.\n'
         )
     )
+    user_says: str = input("> ").strip().casefold()
+    if user_says == "deny":
+        flags.set(migration_flag)
+        return
+    elif user_says != "migrate":
+        print("Deferred.")
+        return
+
+    # User has requested migration
+    print(
+        "\nMigration requested.\n\n"
+        "Please enter the "
+        + Color.bold("earliest end time")
+        + " that should be considered.\nMeaning, entries that end "
+        + Color.bold("on or after")
+        + " that time will be extended\nto end at midnight (24:00) instead.\n"
+    )
+    selected_time: Optional[Timestamp] = None
+    while selected_time is None:
+        try:
+            selected_time = dt_parse.parse_time_str(input("> ").strip())
+        except ValueError as val_err:
+            # Print error and retry
+            print(Color.color("Parse error", Color.RED) + ":" + str(val_err))
+            pass
+        # Force retry if time is not in a reasonable time frame (23:30–23:59)
+        if selected_time and (
+            selected_time < Timestamp(23, 30) or selected_time > Timestamp(23, 59)
+        ):
+            selected_time = None
+            print(
+                Color.color("Implausible value", Color.ORANGE)
+                + ": Enter a time in [23:30, 23:59]"
+            )
+
+    print(f"\nSelected bound: ≥ {selected_time.hour:0>2}:{selected_time.minute:0>2}\n")
+    dao.migrate_records_touching_midnight(selected_time)
+    flags.set(migration_flag)
 
 
-# Remove in v0.104 #
+def noop_records_midnight() -> None:
+    """Mark migration of entries that touched midnight."""
 
 
-def noop_records_encoding():
-    """Mark conversion of records. Does nothing to prevent circular import."""
-
-
-def check_and_convert_textfile(file: pathlib.Path) -> None:
-    """Check given file for encoding and newlines.
-    Ensure UTF-8 and \\n-newlines."""
-
-    # Encoding: Try to open and read in UTF-8. If it fails, it isn't UTF-8
-    try:
-        file_bytes = file.read_bytes()
-        codecs.decode(file_bytes, encoding="utf-8")
-    except UnicodeDecodeError:
-        # Silent handling (otherwise, user would be spammed)
-        contents = file.read_text()
-        file.write_text(contents, encoding="utf-8")
-
-        print(f"Encoding of file {file.name} converted to UTF-8")
-
-    # Newlines: Open in default mode, store in newline-enforced mode.
-    with file.open(encoding="utf-8") as file_h:
-        lines = file_h.readlines()
-    # Newline mode not necessary to be specified here, just for clarity.
-    with file.open(mode="w", encoding="utf-8", newline="\n") as file_h:
-        # Lines are converted automatically above, when reading.
-        file_h.writelines(lines)
-
-
-# Remove in v1 #
-
-
-def raise_old_protocol_version(row):
-    """Raise if row only has two elements (no category and message).
-    To be removed in v1.
-    """
-    if len(row) == 2:
-        raise IOError(
-            "Detected old protocol version. "
-            "Please migrate using v0.93 and then try again."
-        )
-
-
-def noop_expected_hours_none():
-    """Mark migration of expected hours. Does nothing to prevent cyclic dependencies."""
-    return
-
-
-def upgrade_info_file(file, update_function) -> bool:
-    """Upgrade info file to new format, which includes the program version."""
-    file.seek(0)
-    file_content = file.read()
-    match = re.fullmatch(consts.INFO_FILE_PATTERN, file_content)
-    if not match:
-        return False
-
-    update_function(int(match.group(3)))
-    print("Info file upgraded to new format.")
-    return True
-
-
-# Keep #
+# To be kept #
 
 
 def print_whats_new_in(version: str, flags: IFlags):
@@ -126,6 +92,11 @@ Skip interactive selection (edit, remove) with --all or --last
 Filtering applies smart case
 Day names and dates can be used interchangeably
 Flags --date and -D are deprecated""",
+            "1": """Entries can now cover midnight – try end time "24:00" or "1:30"!
+Multi-day entries can be added by entering hours ≥ 24; e.g. "add 22 25"
+Hours calculation ("hours") and entry listing ("list") handle multi-day runs
+Force stop / switch with "--force" to add an entry that overlaps a stored one
+Vacation days that would overlap a stored holiday can be interactively removed""",
         },
     }
 

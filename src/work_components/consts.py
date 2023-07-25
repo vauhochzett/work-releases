@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 
-""" Shared constants """
+"""Shared constants"""
 
 import os
 import pathlib
 from typing import List, Tuple
 
-VERSION: str = "1.0.1"
+VERSION: str = "1.1.0"
 RECORDS_VERSION: int = 3
 
 # Directories
@@ -39,6 +39,11 @@ _STATE_HOME: str = _resolve_xdg_path(
 )
 FLAG_FILE: pathlib.Path = pathlib.Path(_STATE_HOME, "work", "flags.wstate")
 FLAG_FILE_DEBUG: pathlib.Path = pathlib.Path(_STATE_HOME, "work", "flags-debug.wstate")
+
+# Environment variables
+env_prefix: str = "WORK_"
+ENV_DEBUG: str = f"{env_prefix}DEBUG"
+ENV_NO_SET_FLAGS: str = f"{env_prefix}DONT_SET_FLAGS"
 
 # Formats
 DATE_FORMAT = "%Y-%m-%d"

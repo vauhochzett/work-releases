@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-""" The work time log app tracks working hours in an interaction model similar to git. """
+"""The work time log app tracks working hours in an interaction model similar to git."""
 
 import csv
 import datetime as dt
@@ -22,6 +22,8 @@ from typing import (
     cast,
 )
 
+import work_components.dt_format as dt_format
+import work_components.timestamps as ts
 from work_components import consts, dt_parse, migrate, util
 from work_components.arguments import (
     ADD_NAME,
@@ -46,25 +48,23 @@ from work_components.container import (
     ShadowProtocolDay,
     sort_and_merge,
 )
+from work_components.dao import env
 from work_components.dao.core import WorkDao
 from work_components.dao.flags import Flags
 from work_components.dao.rc import RC
-from work_components.dao.recess import RecessDao
+from work_components.dao.recess import Holiday, RecessDao, ReducedHourDay, Vacation
+from work_components.dt_format import DATE_FORMAT, DATE_FORMAT_FULL, TIME_FORMAT
 from work_components.util import Color, PrinTable
 
 __version__: str = consts.VERSION
 
 assert sys.version_info >= (3, 8)
 
-# Formats
-TIME_FORMAT = "%H:%M"
-DATE_FORMAT = "%d.%m.%Y"
-DATE_FORMAT_FULL = "%A, " + DATE_FORMAT
-
 
 class Work:
     """Main class"""
 
+    # Allow external access to debug flag independent of instance
     debug: bool = False
 
     def __init__(self):
@@ -74,6 +74,10 @@ class Work:
         self.recess_dao: RecessDao
         self.configuration: RC
         self.flags: Flags
+        self.dry_run: bool
+
+        # Load environment variables
+        Work.debug = env.get_bool(consts.ENV_DEBUG)
 
         # Load and check configuration (may raise)
         self.configuration = RC.load_rc()
@@ -103,40 +107,33 @@ class Work:
             parser.print_help()
             sys.exit(2)
 
-        if args.dry_run:
+        # Debug flag can be set in environment or via arguments
+        Work.debug = Work.debug or args.debug
+
+        # Dry run flag can only be set via arguments
+        self.dry_run = args.dry_run
+
+        if self.dry_run:
             print(">>> Dry run: Only output <<<")
 
-        # Allow external access to debug flag
-        Work.debug = args.debug
-
         # Load flags (no checks)
-        flag_file: pathlib.Path = FLAG_FILE if not args.debug else FLAG_FILE_DEBUG
-        self.flags = Flags(flag_file)
+        flag_file: pathlib.Path = FLAG_FILE if not Work.debug else FLAG_FILE_DEBUG
+        no_set_flags: bool = env.get_bool(consts.ENV_NO_SET_FLAGS)
+        self.flags = Flags(flag_file, no_set_flags)
 
         # Connect DAO with normal or debug dir and load RC file
-        self.base_dir = DIRECTORY if not args.debug else DIRECTORY_DEBUG
+        self.base_dir = DIRECTORY if not Work.debug else DIRECTORY_DEBUG
         self._connect(base_dir=self.base_dir)
-
-        # Migrate RC file
-        self.configuration.migrate(self.flags)
 
         # Only verify the protocol and state for non-maintenance modes
         if args.mode not in MAINTENANCE_NAMES:
             self.run_checks()
 
-        # Migrate records files to UTF-8 and \n-newlines
-        self.dao.migrate_records_encoding(self.flags)
-
         # Print "what's new" message once for each release
         migrate.print_whats_new_in(__version__, self.flags)
 
-        # Check for use of deprecated flags
-        for deprecated_flag in ["--date", "-D"]:
-            if deprecated_flag in sys.argv:
-                print(
-                    f"{Color.color('Warning', Color.ORANGE)}: The flag {deprecated_flag} "
-                    "has been deprecated and will be removed in the future."
-                )
+        # Offer to migrate entries
+        migrate.offer_midnight_migration_if_not_denied(self.flags, self.dao)
 
         args.func(args)
 
@@ -151,24 +148,29 @@ class Work:
     def fix_state(self) -> None:
         """
         Fix a possibly invalid state. Exits if an invalid state is detected.
-        Currently only checks for an active run on a different date than today.
+        Currently only checks for a lingering active run.
         """
 
+        # Lingering active run: Started yesterday and running for more than 8 hours
         active_start: Optional[dt.datetime] = self.dao.get_start_time()
-        if active_start is None or active_start.date() == dt.date.today():
+        if (
+            active_start is None
+            or active_start.date() == dt.date.today()
+            or self._minutes_active_run() <= (8 * 60)
+        ):
             return
 
-        # Forgot to stop a run: Run is active, but start date is not today
+        # Probably forgot to stop a run – prevent surprises when trying to switch or add
         print(
-            "Invalid state detected! A run started at "
-            f"{self._readable_dt(active_start)} is still active.\n"
+            "Invalid state detected!\n  A run started at "
+            f"{dt_format.readable_dt(active_start)} is still active.\n"
         )
 
         # Read input, strip and lower
         user_says: str = (
             input(
-                "To add to log, enter an end time (%H:%M). "
-                'Cancel the run with "cancel":\n'
+                "Press [Enter] to end the run and add it to log, or\n"
+                'Enter "cancel" to cancel it.\n\n> '
             )
             .strip()
             .lower()
@@ -177,22 +179,39 @@ class Work:
         if user_says == "cancel":
             self.dao.cancel_run()
         else:
-            # If the string is not parseable, this will raise an exception
-            parsed_time: dt.time = dt_parse.parse_time_str(user_says)
-            end_time: dt.datetime = dt.datetime.combine(active_start, parsed_time)
-            category: str = input("Category? (leave empty for none): ")
-            message: str = input("Message?  (leave empty for none): ")
-            run_length: float = self._stop(
-                end_time=end_time, category=category, message=message
-            )
-            print(
-                f"Stopped work at {self._readable_dt(end_time)} "
-                f"({self._timedelta_str(run_length)} recorded)"
-            )
+            self._collect_input_to_fix_state(active_start)
 
         print("\nState fixed. Retrying...")
         # Checks should now pass
         self.run_checks()
+
+    def _collect_input_to_fix_state(self, active_start: dt.datetime):
+        """Prompt the user to add data to end their forgotten run."""
+
+        time_str: str = input("End time? (H[:M])): ")
+        # If the string is not parseable, this will raise an exception
+        parsed_time: ts.Timestamp = dt_parse.parse_time_str(time_str)
+
+        day_b: dt.date = active_start.date() + dt.timedelta(days=1)
+        date_choice: str = "XXX"
+        while date_choice.casefold() not in ["a", "b", ""]:
+            date_choice = input(
+                f"End on the same day (a) or {day_b.strftime('%A')} (b)? [A/b] "
+            )
+
+        end_time: dt.datetime = parsed_time.combined(active_start)
+        if date_choice == "b":
+            end_time = parsed_time.combined(day_b)
+
+        category: str = input("Category? (leave empty for none): ")
+        message: str = input("Message?  (leave empty for none): ")
+        run_length: float = self._stop(
+            end_time=end_time, category=category, message=message
+        )
+        print(
+            f"Stopped work at {dt_format.readable_dt(end_time)} "
+            f"({self._timedelta_str(run_length)} recorded)"
+        )
 
     ### Argument parsing / Step two ###
 
@@ -318,8 +337,8 @@ class Work:
         """Start the protocol based on the given arguments."""
 
         start_time: dt.datetime = self.get_single_time(args)
-        self._start(start_time=start_time, force=args.force, dry_run=args.dry_run)
-        print(f"Started work at {self._readable_dt(start_time)}")
+        self._start(start_time=start_time, force=args.force)
+        print(f"Started work at {dt_format.readable_dt(start_time)}")
 
     def ensure_valid_start_time(
         self,
@@ -345,9 +364,7 @@ class Work:
                 action, f"{time_desc} may not be more than {ten} minutes in the future"
             )
 
-    def _start(
-        self, start_time: dt.datetime, force: bool = False, dry_run: bool = False
-    ) -> None:
+    def _start(self, start_time: dt.datetime, force: bool = False) -> None:
         """
         Start the protocol with the given start time.
 
@@ -361,7 +378,7 @@ class Work:
 
         self.ensure_valid_start_time(start_time=start_time)
 
-        if not dry_run:
+        if not self.dry_run:
             self.dao.start_run(start_time, force=force)
 
     # stop #
@@ -373,15 +390,15 @@ class Work:
             end_time=end_time,
             category=args.category,
             message=args.message,
-            dry_run=args.dry_run,
+            force=args.force,
         )
         print(
-            f"Stopped work at {self._readable_dt(end_time)} "
+            f"Stopped work at {dt_format.readable_dt(end_time)} "
             f"({self._timedelta_str(run_length)} recorded)"
         )
 
     def _stop(
-        self, end_time: dt.datetime, category: str, message: str, dry_run: bool = False
+        self, end_time: dt.datetime, category: str, message: str, force: bool = False
     ) -> float:
         """Stop the protocol with the given end time.
         Returns the recorded run length in minutes."""
@@ -400,12 +417,14 @@ class Work:
             )
 
         self._can_i_add_this(
-            start_time=start_time, end_time=end_time, operation="stop work"
+            start_time=start_time, end_time=end_time, operation="stop work", force=force
         )
 
         # Preconditions met: Run can be stopped.
-        if not dry_run:
-            self.dao.stop_run(end_time=end_time, category=category, message=message)
+        if not self.dry_run:
+            self.dao.stop_run(
+                end_time=end_time, category=category, message=message, force=force
+            )
         return util.minutes_difference(start=start_time, end=end_time)
 
     # add #
@@ -425,7 +444,7 @@ class Work:
             force=args.force,
         )
 
-        if not args.dry_run:
+        if not self.dry_run:
             self.dao.add_protocol_entry(
                 start_time=start_time,
                 end_time=end_time,
@@ -434,12 +453,13 @@ class Work:
                 force=args.force,
             )
 
-        # Expectation: Start and end lie on the same day
+        formatted_start: str = start_time.strftime(TIME_FORMAT)
+        # We specifically do not use ts.date_equals, as this also applies to midnight.
+        if start_time.date() != end_time.date():
+            formatted_start = dt_format.readable_dt(start_time)
         print(
-            "Added a record from {} to {} {}".format(
-                start_time.strftime(TIME_FORMAT),
-                end_time.strftime(TIME_FORMAT),
-                self._readable_d(start_time.date()),
+            "Added a record from {} to {}".format(
+                formatted_start, dt_format.readable_dt(end_time)
             )
         )
 
@@ -455,21 +475,10 @@ class Work:
         Raises InvalidOperationWarning if not.
         """
 
-        if end_time.date() != start_time.date():
-            raise InvalidOperationWarning.cant(
-                operation,
-                "dates of start and end time differ\n"
-                + "Start date:          {}\n".format(start_time.strftime("%d.%m.%Y"))
-                + "Requested stop date: {}".format(end_time.strftime("%d.%m.%Y")),
-            )
-
-        if end_time <= start_time:
-            raise InvalidOperationWarning.cant(
-                operation,
-                "end time ({}) must be after start time ({})".format(
-                    self._readable_dt(end_time), self._readable_dt(start_time)
-                ),
-            )
+        if (
+            error := self.dao.invalid_start_and_end_error(start_time, end_time)
+        ) is not None:
+            raise InvalidOperationWarning.cant(operation, error)
 
         if not force and self.dao.has_entry(start_time=start_time, end_time=end_time):
             raise InvalidOperationWarning.cant(
@@ -506,12 +515,12 @@ class Work:
             restart_time=restart_time,
             category=args.category,
             message=args.message,
-            dry_run=args.dry_run,
+            force=args.force,
         )
 
         if not args.start:
             print(
-                f"Switched work at {self._readable_dt(switch_time)} "
+                f"Switched work at {dt_format.readable_dt(switch_time)} "
                 f"({self._timedelta_str(run_length)} recorded)"
             )
         else:
@@ -519,7 +528,7 @@ class Work:
                 "Stopped work at {} ({} recorded) and restarted at {}".format(
                     switch_time.strftime(TIME_FORMAT),
                     self._timedelta_str(run_length),
-                    self._readable_dt(restart_time),
+                    dt_format.readable_dt(restart_time),
                 )
             )
 
@@ -529,7 +538,7 @@ class Work:
         restart_time: dt.datetime,
         category: str,
         message: str,
-        dry_run: bool,
+        force: bool,
     ) -> float:
         """
         Switch tasks at the given time points.
@@ -545,7 +554,7 @@ class Work:
 
         if active_run_start == switch_time == restart_time:
             raise InvalidOperationWarning(
-                "Switch time is identical to the start time of the active run – did nothing.",
+                "Switch time is identical to the start time of the active run – did nothing."
             )
 
         if switch_time > restart_time:
@@ -564,12 +573,9 @@ class Work:
 
         # Stop at the beginning of the pause, restart at the end of the pause
         run_length: float = self._stop(
-            end_time=switch_time,
-            category=category,
-            message=message,
-            dry_run=dry_run,
+            end_time=switch_time, category=category, message=message, force=force
         )
-        self._start(start_time=restart_time, dry_run=dry_run)
+        self._start(start_time=restart_time, force=force)
         return run_length
 
     # cancel #
@@ -581,7 +587,7 @@ class Work:
             print("No active run")
             return
 
-        if not args.dry_run:
+        if not self.dry_run:
             self.dao.cancel_run()
         print("Run cancelled")
 
@@ -604,12 +610,12 @@ class Work:
             )
 
         last_today: Record = records_today[-1]
-        if not args.dry_run:
+        if not self.dry_run:
             protocol.remove(record=last_today)
             self.dao.update_info_file()
 
         print(f"Record {last_today.strftime(TIME_FORMAT)} removed. Resuming...")
-        self._start(start_time=last_today.start, force=args.force, dry_run=args.dry_run)
+        self._start(start_time=last_today.start, force=args.force)
 
     # status #
 
@@ -627,11 +633,12 @@ class Work:
         elif active_start > dt.datetime.now():
             output = (
                 Color.color("Scheduled", Color.BLUE)
-                + f" to start work at {self._readable_dt(active_start)}"
+                + f" to start work at {dt_format.readable_dt(active_start)}"
             )
         else:
             output = Color.color("Active", Color.BLUE) + " since {} ({})".format(
-                self._readable_dt(active_start), self._timedelta_str(minutes_active_run)
+                dt_format.readable_dt(active_start),
+                self._timedelta_str(minutes_active_run),
             )
 
         if args.oneline:
@@ -685,8 +692,7 @@ class Work:
                 minutes=minutes_to_work - minutes_protocol
             )
             output += "{} left (until {})".format(
-                minutes_left_delta_str,
-                work_until.strftime(TIME_FORMAT),
+                minutes_left_delta_str, work_until.strftime(TIME_FORMAT)
             )
 
             output += new_section_line() + "Week balance: "
@@ -700,17 +706,15 @@ class Work:
                 elif delta_yesterday < 0:
                     output += Color.color(time_str + " overtime", Color.GREEN)
 
-        if not (associated_recess := self.recess_dao.get_recess_for(today)).empty:
-            names: List[str] = []
-            if associated_recess.vacation is not None:
-                names.append("vacation day")
-            if associated_recess.holiday is not None:
-                names.append("holiday")
-            if associated_recess.reduced_hour_day is not None:
-                names.append("reduced hour day")
+        if (associated_recess := self.recess_dao.get_recess_for(today)) is not None:
+            recess_name: str = {  # pyright: ignore[reportArgumentType]
+                Vacation: "vacation day",
+                Holiday: "holiday",
+                ReducedHourDay: "reduced hour day",
+            }[type(associated_recess)]
             output += new_section_line()
             output += (
-                f"Note: {(' + '.join(names)).capitalize()} "
+                f"Note: {recess_name.capitalize()} "
                 + f"({self._timedelta_str(minutes_expected)} expected)"
             )
 
@@ -754,7 +758,7 @@ class Work:
             # Therefore, we can't override the active run start time.
             if start_time is not None:
                 raise InvalidOperationWarning(
-                    "Flag --start may only be used if no run is active",
+                    "Flag --start may only be used if no run is active"
                 )
             prospective_start = dt_parse.resolve_time_argument(
                 args.h_start,
@@ -788,6 +792,8 @@ class Work:
             extra_pause_minutes=extra_pause_minutes,
         )
 
+        # For multi-day runs, the output time counts the complete active run, even
+        # though that run will only partially be logged on the current day.
         if args.h_until:
             target: dt.datetime = dt_parse.resolve_time_argument(
                 argument=args.h_until,
@@ -799,7 +805,7 @@ class Work:
             if target.date() < today or target < prospective_start:
                 raise InvalidOperationWarning(
                     "The target time supplied to --until needs to be after the "
-                    f"(prospective) start time {self._readable_dt(prospective_start)}."
+                    f"(prospective) start time {dt_format.readable_dt(prospective_start)}."
                 )
 
             optional_output += new_section()
@@ -807,15 +813,34 @@ class Work:
                 target_time=target, hours_data=hours_data
             )
 
-        # Only continue if args.h_target is set and not 0
+        # Calculate the end time to achieve the given target hours today.
         if args.h_target:
             target_hours, target_minutes = dt_parse.parse_time_period_str(args.h_target)
+
+            target_hours_data = hours_data
+
+            # For multi-day runs, we only count the minutes worked *today*
+            if start_time is not None and start_time.date() < dt.date.today():
+                pretend_start_time = dt.datetime.combine(dt.date.today(), dt.time())
+                pretend_minutes_active_run = util.minutes_difference(
+                    start=pretend_start_time, end=self._dt_now_stripped()
+                )
+                target_hours_data = Work.HoursData(
+                    minutes_logged=hours_data.minutes_logged,
+                    minutes_active_run=pretend_minutes_active_run,
+                    minutes_to_work_today=hours_data.minutes_to_work_today,
+                    prospective_start=hours_data.prospective_start,
+                    run_active=hours_data.run_active,
+                    start_argument=hours_data.start_argument,
+                    worked_towork_split=hours_data.worked_towork_split,
+                    extra_pause_minutes=hours_data.extra_pause_minutes,
+                )
 
             optional_output += new_section()
             optional_output += self._get_target_end_time_msg(
                 target_hours=target_hours,
                 target_minutes=target_minutes,
-                hours_data=hours_data,
+                hours_data=target_hours_data,
             )
 
         # Calculate the remaining hours for a full workday (respecting the week balance)
@@ -977,8 +1002,7 @@ class Work:
         prospective_end: dt.datetime = hours_data.worked_towork_split
         prospective_end += dt.timedelta(minutes=delta_minutes)
 
-        # The end time might lie on the next day. We don't support multi-day runs, so
-        # we catch this here.
+        # The end time might lie on the next day. Then, the target is unachievable.
         if prospective_end.date() != dt.date.today():
             return "Given target hours can't be completed anymore today!"
 
@@ -1059,7 +1083,7 @@ class Work:
             end_time=dt.datetime.combine(dt.date.today(), dt.time(23, 59)),
         ):
             warning_str = (
-                "Warning: An upcoming run has been recorded for today, which could "
+                "Warning: A logged run overlaps the current period, which could "
                 "make the calculation invalid. Please check for overlaps manually."
             )
 
@@ -1096,15 +1120,20 @@ class Work:
             raise ValueError("At least one element is required")
 
         active_start: Optional[dt.datetime] = self.dao.get_start_time()
-        # This variable stores two properties: include_active and the date to include
-        include_active_date: Optional[dt.date] = None
+        # This variable stores two properties: whether to include the active run (if
+        # it is set or not) and the dates to include (which values it contains)
+        include_active_days: List[dt.date] = []
         if active_start is not None and include_active:
-            if active_start.date() not in days:
+            include_active_days = [
+                active_day
+                for active_day in util.get_period(active_start.date(), dt.date.today())
+                if active_day in days
+            ]
+            if not include_active_days:
                 raise InvalidOperationWarning.cant(
                     "list the active run",
                     because="the selected period doesn't cover it",
                 )
-            include_active_date = active_start.date()
 
         output: List[str] = []
         total_includes_active_run: bool = False
@@ -1114,17 +1143,31 @@ class Work:
         for day in days:
             records: List[Record] = self.dao.get_entries(date=day)
 
-            active_start_to_include: Optional[dt.datetime] = None
-            # If it is None or not the current day, do not include the active run.
-            if include_active_date == day:
-                active_start_to_include = active_start
+            active_run_to_include: Optional[Record] = None
+            # Only include the active run (segment) if requested and it covers this day.
+            if day in include_active_days:
+                active_start = cast(dt.datetime, active_start)
+                zero_o_clock = dt.time(hour=0, minute=0)
+                # Only add minutes that cover the listed day
+                active_run_to_include = Record(
+                    # If started before this day, we only include the time from midnight
+                    start=max(dt.datetime.combine(day, zero_o_clock), active_start),
+                    # The fictional end time is chosen to be...
+                    end=min(
+                        max(  # now (default) or start (future run) - run started this day
+                            self._dt_now_stripped(), active_start
+                        ),
+                        # or midnight of the listed day, if the other options are later
+                        dt.datetime.combine(day + dt.timedelta(days=1), zero_o_clock),
+                    ),
+                )
 
             # Filter entries based on passed filter parameters
             records = self.filter_records(
                 records, filter_category=filter_category, filter_message=filter_message
             )
 
-            if len(records) == 0 and not list_empty and active_start_to_include is None:
+            if len(records) == 0 and not list_empty and active_run_to_include is None:
                 continue
 
             output_lines = self._evaluate_day(
@@ -1132,7 +1175,7 @@ class Work:
                 records=records,
                 print_breaks=print_breaks,
                 only_time=only_time,
-                active_start_to_include=active_start_to_include,
+                active_run_to_include=active_run_to_include,
             )
             total_number_of_records += len(records)
             output.extend(output_lines)
@@ -1140,8 +1183,8 @@ class Work:
             total_minutes_worked += self._minutes_worked(records)
 
             # If we want to include the active run and it is today, add those minutes.
-            if active_start_to_include is not None:
-                total_minutes_worked += self._minutes_active_run()
+            if active_run_to_include is not None:
+                total_minutes_worked += active_run_to_include.get_minutes()
                 total_includes_active_run = True
 
         # Add info if no result (when omitting empty records)
@@ -1189,7 +1232,7 @@ class Work:
         records: List[Record],
         print_breaks: bool,
         only_time: bool,
-        active_start_to_include: Optional[dt.datetime] = None,
+        active_run_to_include: Optional[Record] = None,
     ) -> List[str]:
         """
         Produce a list of output strings describing the records stored on the given day.
@@ -1200,14 +1243,11 @@ class Work:
         :param active_start_to_include: If given, the "active run" will be added to the output.
         """
 
-        if (
-            active_start_to_include is not None
-            and active_start_to_include.date() != day
-        ):
+        if active_run_to_include is not None and active_run_to_include.date != day:
             raise ValueError("Invalid day for active_start_to_include passed.")
 
         # Add the year to the printout if it's not the current year
-        date_fmt: str = self._date_fmt(day)
+        date_fmt: str = dt_format.date_fmt(day)
 
         # Merge entries for only_time
         record_count: int = len(records)
@@ -1222,21 +1262,28 @@ class Work:
                 day.strftime("%a"),
                 day.strftime(date_fmt),
                 record_count,
-                f" (merged to {len(records)})"
-                if only_time and len(records) != record_count
-                else "",
-                " (+ active run)" if active_start_to_include is not None else "",
+                (
+                    f" (merged to {len(records)})"
+                    if only_time and len(records) != record_count
+                    else ""
+                ),
+                " (+ active run)" if active_run_to_include is not None else "",
             )
         )
 
-        active_run_to_include: Optional[Record] = None
-        if active_start_to_include is not None:
-            # For a future run, we have to select an end time, so we just choose the
-            # start time (= 0m).
-            active_run_to_include = Record(
-                start=active_start_to_include,
-                end=max(active_start_to_include, self._dt_now_stripped()),
-            )
+        if active_run_to_include is not None:
+            # Check and warn if active run would overlap the listed entries
+            for other in records:
+                if active_run_to_include.overlaps(other):
+                    raise InvalidOperationWarning.cant(
+                        "list active run", "it overlaps with an already stored entry"
+                    )
+                if other.start >= active_run_to_include.start:
+                    raise InvalidOperationWarning.cant(
+                        "list active run",
+                        "you have logged a future run, which is an undefined case",
+                    )
+
             records.append(active_run_to_include)
 
         total_minutes: float = 0.0
@@ -1267,11 +1314,15 @@ class Work:
                     prin_table.add_row(["", Color.color(break_str, Color.GRAY)])
 
         # Replace time of active run with start time only, colored in blue.
-        if active_start_to_include is not None:
+        if active_run_to_include is not None:
             active_run_row: List[str] = prin_table.rows.pop()
-            active_run_time_str: str = (
-                f"{active_start_to_include.strftime(TIME_FORMAT)} ~      "
-            )
+            active_run_time_str: str = active_run_to_include.strftime(TIME_FORMAT)
+            # active_run_time_str = active_run_time_str.replace("–", "~")
+            # Do not print the end time if the listed day is today, which covers the
+            # fictional 'end' of the active run (now)
+            if ts.date_equals(day, dt.date.today()):
+                assert len(active_run_time_str) == 13 and " – " in active_run_time_str
+                active_run_time_str = active_run_time_str[:-7] + "~      "
             active_run_row[0] = Color.color(active_run_time_str, Color.BLUE)
             prin_table.add_row(active_run_row)
 
@@ -1461,8 +1512,7 @@ class Work:
             # <bucket size> elements were retrieved. Finally, sum up. Thereby, we
             # get the "maximum" expected hours for a period of that length.
             islice(
-                cycle(sorted(self._expected_minutes(), reverse=True)),
-                date_buckets.size,
+                cycle(sorted(self._expected_minutes(), reverse=True)), date_buckets.size
             )
         )
         max_minutes: float = max(
@@ -1580,7 +1630,7 @@ class Work:
             if (
                 self.name == "week"
                 and given_date.month == 1
-                and given_date.isocalendar().week >= 52
+                and given_date.isocalendar()[1] >= 52
             ):
                 # ...by always using Monday of that week for the selector.
                 given_date -= dt.timedelta(days=given_date.weekday())
@@ -1621,10 +1671,7 @@ class Work:
                 assert util.is_continuous_period(bucket_dates)
                 formatted_dates += f" – {bucket_dates[-1].strftime(self.date_format)}"
 
-            return (
-                bucket_dates[0].strftime(name_format),
-                formatted_dates,
-            )
+            return (bucket_dates[0].strftime(name_format), formatted_dates)
 
     @staticmethod
     def _balance_graph(expected: float, worked: float, max_minutes: float) -> str:
@@ -1687,21 +1734,13 @@ class Work:
         for record in selected_records:
             print(f"\n > Selected record: {record.strf(TIME_FORMAT)}\n")
 
-            new_start: dt.datetime = self._new_time_or_not(
-                time_name="start", old_val=record.start
-            )
+            new_start: dt.datetime = self._new_time_or_not("start", record.start)
             new_end: dt.datetime = self._new_time_or_not(
-                time_name="end", old_val=record.end
+                "end", record.end, base=record.start
             )
-            new_category: str = self._new_text_field_or_not(
-                field_name="category", old_val=record.category
-            )
-            new_message: str = self._new_text_field_or_not(
-                field_name="message", old_val=record.message
-            )
-            new_record: Record = Record(
-                start=new_start, end=new_end, category=new_category, message=new_message
-            )
+            new_category: str = self._new_text_field_or_not("category", record.category)
+            new_message: str = self._new_text_field_or_not("message", record.message)
+            new_record: Record = Record(new_start, new_end, new_category, new_message)
 
             if new_record == record:
                 print("Unchanged")
@@ -1752,21 +1791,31 @@ class Work:
                 "Aborting."
             ) from ovl_err
 
+        # We implement the dry run indirectly, by reverting the changes again.
+        if self.dry_run:
+            shadow.overwrite(protocol)
+
         self._end_manipulation_mode(num_edited=edited, verb="edited")
 
-    def _new_time_or_not(self, time_name: str, old_val: dt.datetime) -> dt.datetime:
+    def _new_time_or_not(
+        self, time_name: str, old_val: dt.datetime, base: Optional[dt.datetime] = None
+    ) -> dt.datetime:
         """User interaction: Ask for a new time (or no change)."""
 
-        user_choice = input(f"New {time_name} time? ({old_val.strftime(TIME_FORMAT)}) ")
+        message = f"New {time_name} time? ({dt_format.readable_t(old_val, base)}) "
+        user_choice = input(message)
         if user_choice == "":
             return old_val
 
         try:
-            return dt_parse.resolve_time_argument(
+            new_val = dt_parse.resolve_time_argument(
                 argument=user_choice,
                 baseline_date=old_val.date(),
                 rounding_mode=dt_parse.RoundingMode.NONE,
             )
+            if not ts.date_equals(old_val, new_val):
+                raise ValueError("New time must lie on the same date (<= 24:00).")
+            return new_val
         except ValueError as val_err:
             print(f"{Color.color('Parse error', Color.RED)}: {str(val_err)}")
             return self._new_time_or_not(time_name, old_val)
@@ -1902,15 +1951,13 @@ class Work:
         action: Optional[Callable] = None
         output: str = ""
 
-        # pylint: disable-msg=unnecessary-lambda-assignment
-
         if args.add_vacation:
             if len(args.add_vacation) not in [1, 2]:
                 raise ValueError("Expects either one or two arguments!")
             action, output = self._recess_add_vacation(args.add_vacation)
         elif args.add_holiday:
             holi_day: dt.date = dt_parse.resolve_day_argument(args.add_holiday)
-            action = lambda: self.recess_dao.add_holiday(date=holi_day)
+            action = lambda: self.recess_dao.add_holiday(date=holi_day)  # noqa: E731
             output = f"Added holiday on {holi_day.strftime(DATE_FORMAT)}"
         elif args.add_reduced_day:
             assert len(args.add_reduced_day) == 2
@@ -1921,7 +1968,7 @@ class Work:
                 raise ValueError(
                     f"Invalid value {args.add_reduced_day[1]} for HOURS; expects float."
                 ) from val_err
-            action = lambda: self.recess_dao.add_reduced_hour_day(
+            action = lambda: self.recess_dao.add_reduced_hour_day(  # noqa: E731
                 date=redu_day, hours=hours
             )
             output = (
@@ -1932,7 +1979,7 @@ class Work:
             remove_dates: List[dt.date] = [
                 dt_parse.resolve_day_argument(r) for r in args.remove
             ]
-            action = lambda: self.recess_dao.remove(dates=remove_dates)
+            action = lambda: self.recess_dao.remove(dates=remove_dates)  # noqa: E731
             output = (
                 f"Removed {', '.join([r.strftime(DATE_FORMAT) for r in remove_dates])}"
             )
@@ -1943,7 +1990,7 @@ class Work:
             self._list_recess_days(year=list_year)
             return
 
-        if not args.dry_run:
+        if not self.dry_run:
             action()
         print(output)
 
@@ -1961,24 +2008,55 @@ class Work:
             )
 
         vacation_period: List[dt.date] = util.get_period(first, last)
-        free_days_in_period: List[dt.date] = [
-            day for day in vacation_period if self._is_free_day(day)
-        ]
-        if free_days_in_period:
+
+        days_to_remove: List[dt.date] = []
+        non_working_in_period: List[dt.date] = []
+        holidays_in_period: List[dt.date] = []
+
+        for day in vacation_period:
+            if self._is_non_working_day(day):
+                non_working_in_period.append(day)
+
+            its_recess = self.recess_dao.get_recess_for(day)
+            if isinstance(its_recess, ReducedHourDay):
+                return (
+                    lambda: None,
+                    "Selected period overlaps a reduced hour day. Did nothing.",
+                )
+            elif isinstance(its_recess, Holiday):
+                holidays_in_period.append(day)
+
+        if non_working_in_period:
             user_says: str = input(
                 "The vacation overlaps with configured non-working day(s): "
                 + ", ".join(
-                    [fdip.strftime("%d.%m.%Y (%A)") for fdip in free_days_in_period]
+                    [nwip.strftime("%d.%m.%Y (%A)") for nwip in non_working_in_period]
                 )
-                + "\nShould non-working days be removed from the vacation before it is added?\n"
-                + "[Y/n] "
+                + "\nShould non-working days be removed from the vacation before it "
+                + "is added?\n[Y/n] "
             )
             if user_says.lower().strip() != "n":
-                vacation_period = [
-                    day for day in vacation_period if day not in free_days_in_period
-                ]
-            if len(vacation_period) == 0:
-                return lambda: None, "No vacation days remained. Did nothing."
+                days_to_remove.extend(non_working_in_period)
+
+        if holidays_in_period:
+            user_says = input(
+                "The vacation overlaps with configured holiday(s): "
+                + ", ".join(
+                    [hdip.strftime("%d.%m.%Y (%A)") for hdip in holidays_in_period]
+                )
+                + "\nHolidays must be removed from the vacation before it can be "
+                + "added. Remove?\n[Y/n] "
+            )
+            # Free days cannot overlap, so we do nothing if the holidays are kept.
+            if user_says.lower().strip() == "n":
+                return lambda: None, "Selected period overlaps a holiday. Did nothing."
+
+            days_to_remove.extend(holidays_in_period)
+
+        # Remove non-working days and/or holidays if requested above
+        vacation_period = [day for day in vacation_period if day not in days_to_remove]
+        if len(vacation_period) == 0:
+            return lambda: None, "No vacation days remained. Did nothing."
 
         def action():
             self.recess_dao.add_vacation(period=vacation_period)
@@ -2089,34 +2167,6 @@ class Work:
 
     ### Shared functionality ###
 
-    def _readable_dt(self, date_and_time: dt.datetime) -> str:
-        """
-        Convert the given datetime.datetime to a human readable string with the time
-        and day.
-        """
-        result: str = date_and_time.strftime(TIME_FORMAT)
-        result += " " + self._readable_d(date_and_time.date())
-        return result
-
-    @staticmethod
-    def _readable_d(date: dt.date) -> str:
-        """Convert the given datetime.date to a human readable string with the day."""
-        if date == dt.date.today():
-            return "today"
-        elif date == (dt.date.today() + dt.timedelta(days=1)):
-            return "tomorrow"
-        elif date == (dt.date.today() - dt.timedelta(days=1)):
-            return "yesterday"
-        else:
-            return "on " + date.strftime(DATE_FORMAT_FULL)
-
-    @staticmethod
-    def _date_fmt(date_to_format: dt.date) -> str:
-        """Return date format that only includes the year if it's not the current one."""
-        if date_to_format.year == dt.date.today().year:
-            return "%d.%m."
-        return "%d.%m.%Y"
-
     def _minutes_logged_on(self, requested_date: dt.date) -> float:
         """Return the minutes logged on the requested date."""
         the_days_records: List[Record] = self.dao.get_entries(date=requested_date)
@@ -2140,54 +2190,19 @@ class Work:
         # Fixes bug for future start in which case a negative number is returned.
         return max(minutes_active_run, 0)
 
-    def _total_minutes_worked(
-        self, requested_date: dt.date = dt.date.today()
-    ) -> Tuple[float, float]:
+    def _total_minutes_worked(self) -> Tuple[float, float]:
         """
-        Return the total minutes worked on the given day (today if None is given).
+        Return the total minutes worked today.
         Includes all recorded protocol entries, as well as the current run (if active).
         """
 
-        minutes_protocol = self._minutes_logged_on(requested_date=requested_date)
+        minutes_protocol = self._minutes_logged_on(requested_date=dt.date.today())
         minutes_active_run: float = 0.0
-        # FIXME: To prepare for multi-day runs, we should only count minutes that
-        # occurred during the requested date. Currently, if the run was started
-        # yesterday, it would be discarded completely.
         active_start: Optional[dt.datetime] = self.dao.get_start_time()
-        if active_start is not None and active_start.date() == requested_date:
+        if active_start is not None:
             minutes_active_run = self._minutes_active_run()
 
         return minutes_protocol, minutes_active_run
-
-    def _total_pauses_today(self) -> float:
-        """
-        Return the pauses today, in minutes.
-        Sums up all gaps between protocol entries, also taking into account the active run.
-        """
-
-        records: List[Record] = self.dao.get_entries(date=dt.date.today())
-
-        # If a run is active, it is added as a theoretical entry
-        active_start: Optional[dt.datetime] = self.dao.get_start_time()
-        if active_start is not None:
-            records.append(Record.one_minute_record(start=active_start))
-
-        return self._total_pauses(records=records)
-
-    @staticmethod
-    def _total_pauses(records: List[Record]) -> float:
-        """Return the sum of all gaps between protocol entries."""
-
-        if len(records) <= 1:
-            return 0.0
-
-        pauses: float = 0.0
-        last_end: dt.datetime = records[0].end
-        for rec in records[1:]:
-            pauses += util.minutes_difference(start=last_end, end=rec.start)
-            last_end = rec.end
-
-        return pauses
 
     @staticmethod
     def _timedelta_str(minutes: float) -> str:
@@ -2229,7 +2244,7 @@ class Work:
         assert len(normal_hours) == 7
         return [hour * 60.0 for hour in normal_hours]
 
-    def _is_free_day(self, day: dt.date) -> bool:
+    def _is_non_working_day(self, day: dt.date) -> bool:
         """Check if the given day is a free day, based only on the configured expected
         hours."""
         return self._expected_minutes()[day.weekday()] == 0
@@ -2293,7 +2308,7 @@ class Work:
          see: `_minute_balance()`
         """
 
-        week_no: int = day.isocalendar().week
+        week_no: int = day.isocalendar()[1]
         week: List[dt.date] = self._containing_week(week_no=week_no)
         week_up_to: List[dt.date] = week[: week.index(day)]
 

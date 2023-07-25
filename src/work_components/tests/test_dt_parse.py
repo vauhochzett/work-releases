@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-""" Unit tests for dt_parse.py """
+"""Unit tests for dt_parse.py"""
 
 import datetime as dt
 import math
@@ -14,9 +14,8 @@ from work_components.tests.test_helpers import (
     get_date_DDMM,
     get_date_DDMMYYYY,
     get_datetime_HHMM,
-    get_time_HHMM,
-    times_are_equal,
 )
+from work_components.timestamps import Timestamp
 
 LONG_TIME_FORMAT = "%H:%M %d.%m.%Y"
 
@@ -178,25 +177,25 @@ def test_parse_time_str():
 
     # given_str, expected_result
     # fmt: off
-    test_cases: List[Tuple[str, dt.time]] = [
+    test_cases: List[Tuple[str, Timestamp]] = [
         # Just the hour
-        ( "0", get_time_HHMM("00:00")),
-        ( "1", get_time_HHMM("01:00")),
-        ("12", get_time_HHMM("12:00")),
-        ("19", get_time_HHMM("19:00")),
-        ("23", get_time_HHMM("23:00")),
+        ( "0", Timestamp(0, 0)),
+        ( "1", Timestamp(1, 0)),
+        ("12", Timestamp(12, 0)),
+        ("19", Timestamp(19, 0)),
+        ("23", Timestamp(23, 0)),
         # HH:MM
-        ("00:00", get_time_HHMM("00:00")),
-        ("05:2",  get_time_HHMM("05:02")),
-        ( "7:29", get_time_HHMM("07:29")),
-        ("22:01", get_time_HHMM("22:01")),
-        ("23:59", get_time_HHMM("23:59")),
+        ("00:00", Timestamp(0, 0)),
+        ("05:2",  Timestamp(5, 2)),
+        ( "7:29", Timestamp(7, 29)),
+        ("22:01", Timestamp(22, 1)),
+        ("23:59", Timestamp(23, 59)),
     ]
     # fmt: on
 
     for given_str, expected_result in test_cases:
-        actual_result: dt.time = dtp.parse_time_str(given_str)
-        assert times_are_equal(expected_result, actual_result)
+        actual_result: Timestamp = dtp.parse_time_str(given_str)
+        assert expected_result == actual_result
 
 
 def test_parse_time_period_str():

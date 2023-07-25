@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-""" Unit tests for container.py """
+"""Unit tests for container.py"""
 
 import datetime as dt
 import itertools
@@ -7,7 +7,7 @@ import os.path
 import pathlib
 from typing import List, Optional, Tuple, cast
 
-import pytest  # pylint: disable-msg=import-error
+import pytest
 
 from work_components import container
 from work_components.container import (
@@ -17,9 +17,7 @@ from work_components.container import (
     ShadowProtocolDay,
 )
 from work_components.dao.core import WorkDao
-from work_components.tests.test_helpers import (  # pylint: disable-msg=unused-import
-    fixture_tmp_work_dao,
-)
+from work_components.tests.test_helpers import fixture_tmp_work_dao  # noqa: F401
 
 
 def test_overlaps_False():
@@ -35,7 +33,7 @@ def test_overlaps_False():
     ]
 
     for left, right in itertools.combinations(records_apart, 2):
-        assert False == left.overlaps(right) == right.overlaps(left)
+        assert not left.overlaps(right) and not right.overlaps(left)
 
     # False 2) Touching
     records_touching: List[Record] = [
@@ -48,7 +46,7 @@ def test_overlaps_False():
     for i in range(len(records_touching) - 1):
         left = records_touching[i]
         right = records_touching[i + 1]
-        assert False == left.overlaps(right) == right.overlaps(left)
+        assert not left.overlaps(right) and not right.overlaps(left)
 
     # False 3) Different days
     records_different_days: List[Tuple[Record, Record]] = [
@@ -67,7 +65,7 @@ def test_overlaps_False():
     ]
 
     for left, right in records_different_days:
-        assert False == left.overlaps(right) == right.overlaps(left)
+        assert not left.overlaps(right) and not right.overlaps(left)
 
 
 def test_overlaps_True():
@@ -117,7 +115,7 @@ def test_touches_False():
     ]
 
     for left, right in itertools.combinations(records_apart, 2):
-        assert False == left.touches(right) == right.touches(left)
+        assert not left.touches(right) and not right.touches(left)
 
     # False 2) Overlaps
     record_to_overlap: Record = Record(dt_today(12, 0), dt_today(14, 0))
@@ -131,8 +129,8 @@ def test_touches_False():
     for other in records_overlap:
         assert (
             False
-            == record_to_overlap.touches(other)
-            == other.touches(record_to_overlap)
+            is record_to_overlap.touches(other)
+            is other.touches(record_to_overlap)
         )
 
 
@@ -262,21 +260,74 @@ def test_merge():
             first.merge(second)
 
 
+# fmt: on
+
+
+def test_split_by_date():
+    """Tests for Record.split_by_date()"""
+
+    # Base case: No need to split
+    start = dt.datetime(2024, 12, 13, 10, 10)
+    end = start.replace(hour=11, minute=12)
+    assert [Record(start, end)] == Record.split_by_date(start, end)
+
+    # Check that category and message are preserved
+    cat, msg = "project-a", "A short message!"
+    assert [Record(start, end, cat, msg)] == Record.split_by_date(start, end, cat, msg)
+
+    # Edge case: Midnight (from the left)
+    start = dt.datetime(2027, 5, 5, 23, 59)
+    end = start.replace(day=start.day + 1, hour=0, minute=0)
+    assert [Record(start, end)] == Record.split_by_date(start, end)
+
+    # Edge case: Midnight (from the right)
+    start = dt.datetime(2015, 2, 15, 0, 0)
+    end = start.replace(minute=1)
+    assert [Record(start, end)] == Record.split_by_date(start, end)
+
+    # Split over two dates
+    start = dt.datetime(2023, 2, 3, 23, 0)
+    end = start.replace(day=start.day + 1, hour=1)
+    split = end.replace(hour=0, minute=0)
+    assert Record.split_by_date(start, end) == [
+        Record(start, split),
+        Record(split, end),
+    ]
+
+    # Split over three dates
+    start = dt.datetime(2020, 2, 20, 10, 55)
+    end = start.replace(day=start.day + 2)
+    split1 = start.replace(day=start.day + 1, hour=0, minute=0)
+    split2 = split1 + dt.timedelta(days=1)
+    assert Record.split_by_date(start, end) == [
+        Record(start, split1),
+        Record(split1, split2),
+        Record(split2, end),
+    ]
+
+    # Splitting preserves category and message
+    for record in Record.split_by_date(start, end, cat, msg):
+        assert record.category == cat and record.message == msg
+
+
+## ProtocolMeta ##
+
+
 def test_relative_path():
-    """ Regression tests for ProtocolMeta.relative_path() """
+    """Regression tests for ProtocolMeta.relative_path()"""
 
     # relative_path(year:int = None, month:int = None, day:int = None)
 
-    test_cases:List[Tuple[Optional[int], Optional[int], Optional[int], str]] = [
+    test_cases: List[Tuple[Optional[int], Optional[int], Optional[int], str]] = [
         # Some corner cases
-        (2000,  1,  1, os.path.join("2000", "01", "01.wprot")),
-        (2020,  2, 29, os.path.join("2020", "02", "29.wprot")),
+        (2000, 1, 1, os.path.join("2000", "01", "01.wprot")),
+        (2020, 2, 29, os.path.join("2020", "02", "29.wprot")),
         (2100, 12, 31, os.path.join("2100", "12", "31.wprot")),
         # Full paths (normal)
-        (2019,  3,  9, os.path.join("2019", "03", "09.wprot")),
+        (2019, 3, 9, os.path.join("2019", "03", "09.wprot")),
         (2019, 10, 15, os.path.join("2019", "10", "15.wprot")),
         # Year + month: Directory, so it ends in a slash
-        (1999,  4, None, os.path.join("1999", "04/")),
+        (1999, 4, None, os.path.join("1999", "04/")),
         (2018, 10, None, os.path.join("2018", "10/")),
         # Year: Directory, so it ends in a slash
         (1900, None, None, os.path.join("1900/")),
@@ -289,7 +340,7 @@ def test_relative_path():
 
     # We always need all higher-order values; for month, we need year; for day, we need month and year.
     # Accordingly, these cases should all raise a ValueError.
-    throwing_test_cases:List[Tuple[Optional[int], Optional[int], Optional[int]]] = [
+    throwing_test_cases: List[Tuple[Optional[int], Optional[int], Optional[int]]] = [
         (None, 1, None),
         (None, None, 1),
         (None, 12, 1),
@@ -302,8 +353,6 @@ def test_relative_path():
 
 
 ## ShadowProtocolDay ##
-
-# fmt: on
 
 
 def test_shadow_copy(tmp_work_dao: WorkDao):
@@ -586,7 +635,7 @@ def test_file_parsing_invalid_start_after_end(tmp_path: pathlib.Path):
     )
     for s_after_e_day in [iday_s_after_e_0, iday_s_after_e_1]:
         with pytest.raises(
-            ValueError,
+            IOError,
             match="Record start has to lie before its end",
         ):
             list(s_after_e_day.entries)
@@ -630,7 +679,9 @@ def test_file_parsing_corrupt_file(tmp_path: pathlib.Path):
     """Ensure raising on files where a file is corrupted."""
 
     iday_corrupt_0: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
-        root=tmp_path, date=dt.date(2022, 10, 20), contents=["\n"]  # completely empty
+        root=tmp_path,
+        date=dt.date(2022, 10, 20),
+        contents=["\n"],  # completely empty
     )
     iday_corrupt_1: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
         root=tmp_path,
@@ -662,7 +713,6 @@ def test_file_parsing_corrupt_file(tmp_path: pathlib.Path):
 
 
 def test_file_parsing_invalid_or_missing_dates(tmp_path: pathlib.Path):
-
     iday_invdate_0: ProtocolDay = _create_protocol_day_and_its_path_and_contents(
         root=tmp_path,
         date=dt.date(2001, 9, 13),
@@ -698,7 +748,7 @@ def test_file_parsing_invalid_or_missing_dates(tmp_path: pathlib.Path):
         iday_invdate_3,
         iday_invdate_4,
     ]:
-        with pytest.raises(ValueError, match="does not match format"):
+        with pytest.raises(IOError, match="does not match format"):
             list(invdateday.entries)
 
 

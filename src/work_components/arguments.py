@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-""" Argument names and the `Arguments` class. """
+"""Argument names and the `Arguments` class."""
 
 import argparse
 import datetime as dt
@@ -183,7 +183,7 @@ class Arguments:
         )
         # fmt: off
         parser.add_argument("-H", "--help-verbose", action="store_true",
-            help="show a longer help output, similar to a man page")
+            help="show a longer help output, similar to a man page, and exit")
         parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {consts.VERSION}")
         parser.add_argument("-d", "--debug", action="store_true", help=argparse.SUPPRESS)
         parser.add_argument("-y", "--dry-run", action="store_true", help="only print output")
@@ -241,13 +241,8 @@ class Arguments:
             date_sel_modes.add_argument(
                 "-d",
                 "--day",
-                "-D",  # deprecated in 0.101.0
-                "--date",  # deprecated in 0.101.0
                 metavar="DAY",
-                help=(
-                    f"Any DAY – {day_help_text} Note: The flags --date and -D have "
-                    "been deprecated and will be removed in the future."
-                ),
+                help=(f"Any DAY – {day_help_text}"),
             )
             date_sel_modes.add_argument(
                 "-1",
@@ -310,6 +305,11 @@ class Arguments:
 
         stop_mode = MODES[STOP_NAME].add_as_parser(modes)
         stop_mode.set_defaults(func=program.stop)
+        stop_mode.add_argument(
+            "--force",
+            action="store_true",
+            help="Stop even if the new entry would overlap an existing one.",
+        )
 
         # start / stop have a single time argument
         for single_time_mode in [start_mode, stop_mode]:
@@ -355,6 +355,11 @@ class Arguments:
             "--stop",
             action="store_true",
             help="Do not restart after stopping.",
+        )
+        switch_mode.add_argument(
+            "--force",
+            action="store_true",
+            help="Pass --force to stop and start.",
         )
 
         # STATE dependent modes

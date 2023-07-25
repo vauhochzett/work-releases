@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-""" Unit tests for work.py """
+"""Unit tests for work.py"""
 
 # pylint: disable = protected-access, redefined-outer-name
 
@@ -17,8 +17,6 @@ from work import InvalidOperationWarning, Work
 from work_components.arguments import ADD_NAME, START_NAME, STOP_NAME, SWITCH_NAME
 from work_components.container import Record
 from work_components.tests.test_helpers import datetimes_are_equal, get_datetime_HHMM
-
-TIME_FORMATTER = lambda t: t.strftime("%H:%M (%d.%m.%Y)")
 
 START = START_NAME
 STOP = STOP_NAME
@@ -44,7 +42,10 @@ def test_get_single_time(tmp_work: Work):
     actual_result_stop = tmp_work.get_single_time(
         SimpleNamespace(time="now", mode=STOP)
     )
-    delta = lambda e, a: math.floor((e - a) / dt.timedelta(minutes=1))
+
+    def delta(e, a):
+        return math.floor((e - a) / dt.timedelta(minutes=1))
+
     # delta may be [0,  14]
     assert delta(expected_result, actual_result_start) in range(0, 15)
     # delta may be [-14, 0]
@@ -138,7 +139,7 @@ def test_get_selected_period(tmp_work: Work):
 def test_can_i_add_this_stateless(tmp_work: Work):
     """Stateless checks for Work()._can_i_add_this(start, end)"""
 
-    # a) Dates the same / different
+    # a) Start date and end date within the same two days, or further apart
 
     # Ensure we are operating on the same day
     s1 = dt.datetime.now().replace(hour=12)
@@ -146,7 +147,7 @@ def test_can_i_add_this_stateless(tmp_work: Work):
     # No error
     tmp_work._can_i_add_this(start_time=s1, end_time=e11, operation="TEST")
 
-    e12 = s1 + dt.timedelta(days=1)
+    e12 = s1 + dt.timedelta(days=2)
     with pytest.raises(InvalidOperationWarning):
         tmp_work._can_i_add_this(start_time=s1, end_time=e12, operation="TEST")
 
@@ -380,28 +381,6 @@ def test_minutes_worked(tmp_work: Work):
 
     for given_records, expected_result in test_cases:
         actual_result = tmp_work._minutes_worked(records=given_records)
-        assert expected_result == actual_result
-
-
-def test_total_pauses(tmp_work: Work):
-    """Tests for Work()._total_pauses()"""
-
-    input_records: List[Record] = [
-        Record(start=get_datetime_HHMM("1:00"), end=get_datetime_HHMM("9:00")),
-        Record(start=get_datetime_HHMM("10:00"), end=get_datetime_HHMM("12:00")),
-        Record(start=get_datetime_HHMM("12:00"), end=get_datetime_HHMM("13:00")),
-        Record(start=get_datetime_HHMM("15:00"), end=get_datetime_HHMM("15:01")),
-    ]
-
-    test_cases: List[Tuple[List[Record], float]] = [
-        ([], 0.0),
-        (input_records[0:1], 0.0),
-        (input_records[1:3], 0.0),
-        (input_records, 60 + 120.0),
-    ]
-
-    for given_records, expected_result in test_cases:
-        actual_result = tmp_work._total_pauses(records=given_records)
         assert expected_result == actual_result
 
 

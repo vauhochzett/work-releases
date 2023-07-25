@@ -1,4 +1,4 @@
-""" The DAO for the flags file. """
+"""The DAO for the flags file."""
 
 import json
 import pathlib
@@ -8,8 +8,9 @@ from typing import List
 class Flags:
     """Read and modify flags."""
 
-    def __init__(self, flag_file: pathlib.Path) -> None:
+    def __init__(self, flag_file: pathlib.Path, no_set_flags: bool = False) -> None:
         self._file: pathlib.Path = flag_file
+        self._no_set_flags = no_set_flags
         self._flags: List[str] = []
         self._load()
 
@@ -32,6 +33,8 @@ class Flags:
 
     def set(self, *flags: str) -> None:
         """Add given flag(s) to flag store."""
+        if self._no_set_flags:
+            return
         self._flags.extend(flags)
         self._write()
 

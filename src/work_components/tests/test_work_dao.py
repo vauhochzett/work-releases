@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-""" Unit tests for work_dao """
+"""Unit tests for work_dao"""
 
 import datetime as dt
-from typing import Callable, List
+from typing import List
 
 import pytest  # pylint: disable-msg=import-error
 
 from work_components.container import Record
 from work_components.dao.core import WorkDao
-from work_components.tests.test_helpers import (  # pylint: disable-msg=unused-import
-    fixture_tmp_work_dao,
+from work_components.tests.test_helpers import (
+    fixture_tmp_work_dao,  # noqa: F401
     get_datetime_HHMM,
 )
 
@@ -74,11 +74,11 @@ def test_add_protocol_entry_raisers(tmp_work_dao: WorkDao):
             message="",
         )
 
-    # Start and end time need to lie on the same date
+    # Start and end time need to lie at most one day apart
     with pytest.raises(ValueError):
         tmp_work_dao.add_protocol_entry(
-            start_time=dt.datetime(2000, 1, 1, 12, 0),
-            end_time=dt.datetime(2000, 1, 2, 23, 0),
+            start_time=dt.datetime(2000, 1, 1, 23, 59),
+            end_time=dt.datetime(2000, 1, 3, 0, 0),
             category="",
             message="",
         )
@@ -129,15 +129,14 @@ def test_add_protocol_entry_raisers(tmp_work_dao: WorkDao):
 def test_add_protocol_entry(tmp_work_dao: WorkDao):
     """Regression tests for the functionality of add_protocol_entry()"""
 
-    add_record: Callable[
-        [Record, bool], None
-    ] = lambda r, f: tmp_work_dao.add_protocol_entry(
-        start_time=r.start,
-        end_time=r.end,
-        category=r.category,
-        message=r.message,
-        force=f,
-    )
+    def add_record(record: Record, force: bool) -> None:
+        tmp_work_dao.add_protocol_entry(
+            start_time=record.start,
+            end_time=record.end,
+            category=record.category,
+            message=record.message,
+            force=force,
+        )
 
     # 1: Classic merging and sorting
     input_entries_happy: List[Record] = [
@@ -293,14 +292,14 @@ def test_get_start_time(tmp_work_dao: WorkDao):
     """Tests for get_start_time() and run_active()"""
 
     # No run active, so we expect False / None
-    assert tmp_work_dao.run_active() == False
+    assert not tmp_work_dao.run_active()
     assert tmp_work_dao.get_start_time() is None
 
     start_time: dt.datetime = dt.datetime.now().replace(second=0, microsecond=0)
     tmp_work_dao.start_run(start_time=start_time)
 
     # Active run, so we expect True / <start_time>
-    assert tmp_work_dao.run_active() == True
+    assert tmp_work_dao.run_active()
     assert tmp_work_dao.get_start_time() == start_time
 
 
@@ -309,11 +308,11 @@ def test_get_entries_has_entry(tmp_work_dao: WorkDao):
 
     # No entries yet...
     # ...so this should be True
-    assert True == tmp_work_dao.protocol_empty()
+    assert tmp_work_dao.protocol_empty()
 
     # ...so these should all be False
-    assert False == tmp_work_dao.has_entry(start_time=dt.datetime(2020, 12, 12, 10, 0))
-    assert False == tmp_work_dao.has_entry(
+    assert not tmp_work_dao.has_entry(start_time=dt.datetime(2020, 12, 12, 10, 0))
+    assert not tmp_work_dao.has_entry(
         start_time=dt.datetime.now(),
         end_time=dt.datetime.now() + dt.timedelta(minutes=60),
     )
@@ -323,8 +322,8 @@ def test_get_entries_has_entry(tmp_work_dao: WorkDao):
     assert [] == tmp_work_dao.get_entries(date=dt.date(year=2020, month=12, day=24))
 
     # Entries to find
+    # fmt: off
     entries_to_find_2020: List[Record] = [
-        # fmt: off
         # Two entries on the same date
         Record(dt.datetime(2020, 12, 12, 12,  0), dt.datetime(2020, 12, 12, 12, 12), "", ""),
         Record(dt.datetime(2020, 12, 12, 12, 30), dt.datetime(2020, 12, 12, 12, 59), "", ""),
@@ -332,8 +331,8 @@ def test_get_entries_has_entry(tmp_work_dao: WorkDao):
         Record(dt.datetime(2020, 12, 24, 18, 25), dt.datetime(2020, 12, 24, 22, 34), "", ""),
         # One on another date of the same year, but a different month
         Record(dt.datetime(2020,  2, 28,  1, 10), dt.datetime(2020,  2, 28, 21, 12), "", ""),
-        # fmt: on
     ]
+    # fmt: on
     # One in another year
     entry_to_find_2010: Record = Record(
         dt.datetime(2010, 1, 1, 10, 0), dt.datetime(2010, 1, 1, 12, 0), "", ""
@@ -372,7 +371,7 @@ def test_get_entries_has_entry(tmp_work_dao: WorkDao):
         # Subsumes an existing entry
         (dt.datetime(2010,  1,  1,  1,  0), dt.datetime(2010,  1,  1, 22,  0)),
     ]:
-        assert True == tmp_work_dao.has_entry(start_time=x, end_time=y)
+        assert tmp_work_dao.has_entry(start_time=x, end_time=y)
 
     # Touching on both sides is allowed, though
     for v, w in [
@@ -382,10 +381,10 @@ def test_get_entries_has_entry(tmp_work_dao: WorkDao):
         (dt.datetime(2020, 12, 12, 12, 12), None),
         (dt.datetime(2020, 12, 12, 12, 12), dt.datetime(2020, 12, 12, 12, 13)),
     ]:
-        assert False == tmp_work_dao.has_entry(start_time=v, end_time=w)
+        assert not tmp_work_dao.has_entry(start_time=v, end_time=w)
 
     # protocol_empty()
-    assert False == tmp_work_dao.protocol_empty()
+    assert not tmp_work_dao.protocol_empty()
 
     # get_entries()
     # Specify all fields to find a specific day

@@ -1,15 +1,4 @@
 {
     "python.pythonPath": "/usr/bin/python",
-    "python.linting.enabled": true,
-    "python.linting.prospectorEnabled": false,
-    "python.linting.pylintEnabled": true,
-    "python.linting.mypyEnabled": true,
     "python.analysis.typeCheckingMode": "basic",
-    "python.formatting.provider": "none",
-
-    "[python]": {
-        "editor.defaultFormatter": "ms-python.black-formatter"
-    },
-
-    "python.sortImports.path": "${env.HOME}/.local/bin/isort",
 }

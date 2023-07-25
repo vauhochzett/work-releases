@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-""" Unit tests for recess_dao """
+"""Unit tests for recess_dao"""
 
 import datetime as dt
 import pathlib

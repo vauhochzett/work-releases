@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-""" Utils for the work module. """
+"""Utils for the work module."""
 
 import datetime as dt
 import re

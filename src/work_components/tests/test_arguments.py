@@ -1,4 +1,4 @@
-""" Unit tests for arguments.py """
+"""Unit tests for arguments.py"""
 
 import itertools
 import random

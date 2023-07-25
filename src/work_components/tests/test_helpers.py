@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-""" Shared util functions """
+"""Shared util functions"""
 
 # pylint: disable=missing-function-docstring, invalid-name
 
@@ -51,7 +51,9 @@ def get_date_DDMMYYYY(date_string: str) -> dt.date:
 
 
 def times_are_equal(baseline_tm: dt.time, result_tm: dt.time):
-    mkdt = lambda t: dt.datetime.combine(dt.date.today(), t)
+    def mkdt(t):
+        return dt.datetime.combine(dt.date.today(), t)
+
     return datetimes_are_equal(mkdt(baseline_tm), mkdt(result_tm))
 
 

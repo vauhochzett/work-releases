@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-""" Generate completions for shells. """
+"""Generate completions for shells."""
 
 import os
 import os.path
@@ -51,7 +51,10 @@ def generate():
         )
 
     with open(
-        os.path.join(COMPLETIONS_DIR, f"{NAME}.fish"), "w", encoding="utf-8", newline="\n"
+        os.path.join(COMPLETIONS_DIR, f"{NAME}.fish"),
+        "w",
+        encoding="utf-8",
+        newline="\n",
     ) as f:
         f.writelines(completions_file)
 
