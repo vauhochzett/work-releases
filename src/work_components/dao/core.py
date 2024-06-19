@@ -443,7 +443,8 @@ class WorkDao:
                 content: str = run_file_h.read()
 
             try:
-                return dt.datetime.strptime(content, DATETIME_FORMAT)
+                self.cache = dt.datetime.strptime(content.strip(), DATETIME_FORMAT)
+                return self.cache
             except ValueError as val_error:
                 raise IOError(
                     "Invalid run file! Please delete or fix. "

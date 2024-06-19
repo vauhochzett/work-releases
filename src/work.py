@@ -188,20 +188,12 @@ class Work:
     def _collect_input_to_fix_state(self, active_start: dt.datetime):
         """Prompt the user to add data to end their forgotten run."""
 
-        time_str: str = input("End time? (H[:M])): ")
+        time_str: str = input(
+            "End time? (H[:M]; enter hours > 24 for times after midnight): "
+        )
         # If the string is not parseable, this will raise an exception
         parsed_time: ts.Timestamp = dt_parse.parse_time_str(time_str)
-
-        day_b: dt.date = active_start.date() + dt.timedelta(days=1)
-        date_choice: str = "XXX"
-        while date_choice.casefold() not in ["a", "b", ""]:
-            date_choice = input(
-                f"End on the same day (a) or {day_b.strftime('%A')} (b)? [A/b] "
-            )
-
         end_time: dt.datetime = parsed_time.combined(active_start)
-        if date_choice == "b":
-            end_time = parsed_time.combined(day_b)
 
         category: str = input("Category? (leave empty for none): ")
         message: str = input("Message?  (leave empty for none): ")
