@@ -195,7 +195,7 @@ class Record:
 
         records: List[Record] = []
         while start.date() < end.date():
-            split = start.replace(day=start.day + 1, hour=0, minute=0)
+            split = (start + dt.timedelta(days=1)).replace(hour=0, minute=0)
             records.append(Record(start, split, category, message))
             start = split
         records.append(Record(start, end, category, message))

@@ -271,7 +271,7 @@ def test_split_by_date():
     end = start.replace(hour=11, minute=12)
     assert [Record(start, end)] == Record.split_by_date(start, end)
 
-    # Check that category and message are preserved
+    # Check that category and message are preserved if *not* split
     cat, msg = "project-a", "A short message!"
     assert [Record(start, end, cat, msg)] == Record.split_by_date(start, end, cat, msg)
 
@@ -289,6 +289,15 @@ def test_split_by_date():
     start = dt.datetime(2023, 2, 3, 23, 0)
     end = start.replace(day=start.day + 1, hour=1)
     split = end.replace(hour=0, minute=0)
+    assert Record.split_by_date(start, end) == [
+        Record(start, split),
+        Record(split, end),
+    ]
+
+    # Edge case: Split at month border
+    start = dt.datetime(2025, 2, 28, 23, 35)
+    end = dt.datetime(2025, 3, 1, 1, 12)
+    split = dt.datetime(2025, 3, 1, 0, 0)
     assert Record.split_by_date(start, end) == [
         Record(start, split),
         Record(split, end),

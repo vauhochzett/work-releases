@@ -6,7 +6,7 @@ import os
 import pathlib
 from typing import List, Tuple
 
-VERSION: str = "1.1.1"
+VERSION: str = "1.1.2"
 RECORDS_VERSION: int = 3
 
 # Directories

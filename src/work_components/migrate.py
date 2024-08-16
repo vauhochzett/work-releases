@@ -17,6 +17,12 @@ def offer_midnight_migration_if_not_denied(flags: IFlags, dao: IMigratable):
     if flags.is_set(migration_flag):
         return
 
+    # If no entries are stored yet, this migration does not make sense.
+    # Notable example: First run
+    if dao.protocol_empty():
+        flags.set(migration_flag)
+        return
+
     print(
         textwrap.indent(
             "\nNote: work now handles runs that end at or extend beyond midnight.\n\n"

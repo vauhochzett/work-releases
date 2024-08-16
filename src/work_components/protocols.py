@@ -13,6 +13,8 @@ class IMigratable(Protocol):
 
     def migrate_records_touching_midnight(self, end_lower_bound) -> None: ...
 
+    def protocol_empty(self) -> bool: ...
+
 
 class IFlags(Protocol):
     """Protocol of a `Flags` object."""

@@ -346,10 +346,12 @@ class Work:
                 action, f"an existing record overlaps with the specified {time_desc}"
             )
 
-        if start_time.date() != dt.date.today():
+        # Check left side: May start as early as desired, as long as it's today.
+        if start_time.date() < dt.date.today():
             raise InvalidOperationWarning.cant(action, f"{time_desc} needs to be today")
 
-        # Allows starting only a few minutes early
+        # Check right side: May start only a few minutes early.
+        # Explicitly allowed to be on the following day (including 24:00 / 00:00)!
         ten: float = 10
         if start_time > (dt.datetime.now() + dt.timedelta(minutes=ten)):
             raise InvalidOperationWarning.cant(
@@ -1800,9 +1802,10 @@ class Work:
             return old_val
 
         try:
+            date_part: dt.date = base or old_val
             new_val = dt_parse.resolve_time_argument(
                 argument=user_choice,
-                baseline_date=old_val.date(),
+                baseline_date=date_part.date(),
                 rounding_mode=dt_parse.RoundingMode.NONE,
             )
             if not ts.date_equals(old_val, new_val):
