@@ -1,0 +1,5 @@
+#!/usr/bin/env fish
+
+set -x WORK_DEBUG true
+set -x WORK_DONT_SET_FLAGS true
+uv run python -X dev -W default -m pdb -c continue src/work/__init__.py -d $argv

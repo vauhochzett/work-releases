@@ -1,24 +1,38 @@
-[tool.poetry]
+[project]
 name = "work"
-version = "1.1.2"
+version = "1.2.0"
 description = "Manual time tracking via a CLI that works similarly to git."
-authors = ["vauhochzett <vauhoch@zett.cc>"]
+authors = [{name = "vauhochzett", email = "vauhoch@zett.cc>"}]
 readme = "README.md"
-homepage = "https://vauhoch.zett.cc/work/"
-packages = [
-    { include = "work.py", from = "src" },
-    { include = "work_components", from = "src" },
-]
-exclude = [ "src/work_components/tests/*" ]
+requires-python = ">=3.10"
+dependencies = []
 
-[tool.poetry.scripts]
+[project.urls]
+Homepage = "https://vauhoch.zett.cc/work/"
+Repository = "https://github.com/vauhochzett/work-releases.git"
+Issues = "https://github.com/vauhochzett/work-releases/issues"
+
+[dependency-groups]
+dev = [
+	"pylint>=3.3.7",
+	"pytest>=8.3.3",
+	"freezegun>=1.5.1",
+	"pyrefly>=1.3.2",
+	"ruff>=0.16.10",
+]
+
+[project.scripts]
 work = "work:cli"
 
-[tool.poetry.dependencies]
-python = "^3.8"
-
-[tool.poetry.dev-dependencies]
-
 [build-system]
-requires = ["poetry-core>=1.0.0"]
-build-backend = "poetry.core.masonry.api"
+requires = ["uv_build>=0.8.4,<0.9.0"]
+build-backend = "uv_build"
+
+[tool.pylint."messages control"]
+disable = ["consider-using-f-string", "no-else-return"]
+
+[tool.pyrefly]
+project-includes = [
+    "**/*.py*",
+    "**/*.ipynb",
+]

@@ -1,5 +1,15 @@
-make:
-	pyinstaller work.py -F && cp dist/work ~/bin/
+.PHONY: work build run test
+
+work:
+	uv build
+
+build:
+	uv build
+
+run:
+	set -x PYTHONDEVMODE 1
+	uv run work
 
 test:
-	pytest
+	set -x PYTHONDEVMODE 1
+	uv run pytest

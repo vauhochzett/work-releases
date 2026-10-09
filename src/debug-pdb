@@ -1,5 +1,0 @@
-#!/usr/bin/env fish
-
-set -x WORK_DEBUG true
-set -x WORK_DONT_SET_FLAGS true
-python3 -W default -m pdb -c continue work.py -d $argv

@@ -1,0 +1,12 @@
+#!/usr/bin/env fish
+
+set -x WORK_DEBUG true
+set -x WORK_DONT_SET_FLAGS true
+set -x LD_PRELOAD /usr/local/lib/faketime/libfaketime.so.1
+set -x NO_FAKE_STAT true
+set -x FAKETIME $argv[1]  # hint: must be format YYYY-MM-DD HH:MM:SS
+
+echo "Fake time set to:" (date +%c)
+echo ""
+
+uv run python -X dev -W default src/work/__init__.py -d $argv[2..-1]
