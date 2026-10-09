@@ -1972,11 +1972,11 @@ class Work:
         return sorted(selection)
 
     def _end_manipulation_mode(self, num_edited: int, verb: str) -> None:
-        """Print result message, update checksum."""
+        """Print result message, update info file."""
 
         print(verb.capitalize() + f" {util.pluralize(num_edited, 'record')}")
 
-        # Only update the checksum if we actually changed something (double-check)
+        # Only update the info file if we actually changed something (double-check)
         if num_edited > 0:
             self.dao.update_info_file()
 

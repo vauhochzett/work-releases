@@ -96,7 +96,7 @@ class WorkDao:
                 f"to {dt_format.readable_t(edited.end, base=edited.start.date())}"
             )
 
-        # Update the edit time and checksum
+        # Update the edit time
         self.update_info_file()
         print("\nConversion done.")
 
@@ -163,7 +163,7 @@ class WorkDao:
             protocol_day: ProtocolDay = self._open_protocol_date(record.date)
             protocol_day.add(record=record, force=force)
 
-        # Update the edit time and checksum
+        # Update the edit time
         self.update_info_file()
 
     def cancel_run(self) -> None:
@@ -286,7 +286,7 @@ class WorkDao:
                     textwrap.wrap(
                         "Warning: Work info file not found! If you moved to a new "
                         "computer, this is expected. Otherwise, you may want to "
-                        "verify the integrity of your log. Recreating...",
+                        'verify your log with "work verify". Recreating...',
                         initial_indent="  ",
                         subsequent_indent="  ",
                     )
@@ -295,8 +295,7 @@ class WorkDao:
             )
             self.info_file.update()
 
-        # The reverse case (info file exists, protocol doesn't) is acceptable, as the
-        # protocol integrity is verified with the checksum below.
+        # The reverse case (info file exists, protocol doesn't) is acceptable.
 
         self.info_file.load()
 
@@ -320,7 +319,7 @@ class WorkDao:
         print("✓")
 
     def update_info_file(self) -> None:
-        """Update the info file with the current time and a new protocol checksum."""
+        """Update the info file with the current time."""
         self.info_file.update()
 
     ### Protocol access (high level) ###

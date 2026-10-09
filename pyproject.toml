@@ -1,6 +1,6 @@
 [project]
 name = "work"
-version = "1.2.0"
+version = "1.2.1"
 description = "Manual time tracking via a CLI that works similarly to git."
 authors = [{name = "vauhochzett", email = "vauhoch@zett.cc>"}]
 readme = "README.md"

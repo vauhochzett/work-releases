@@ -124,34 +124,9 @@ def noop_records_midnight() -> None:
 
 def print_whats_new_in(version: str, flags: IFlags):
     """Print 'what's new' message for given version."""
-    whatsnew_messages: dict[str, dict[str, str]] = {
-        "0": {
-            "100": """Configurable aliases and macros
-Configuration file location moved to match XDG Base Directory Specification
-Force rounding with arguments "now+", "now-", or prevent with "now!"
-Improved listing of free days in "free-days --list" """,
-        },
-        "1": {
-            "0": """New name on PyPI: work-time-log is now work!
-Skip interactive selection (edit, remove) with --all or --last
-Filtering applies smart case
-Day names and dates can be used interchangeably
-Flags --date and -D are deprecated""",
-            "1": """Entries can now cover midnight – try end time "24:00" or "1:30"!
-Multi-day entries can be added by entering hours ≥ 24; e.g. "add 22 25"
-Hours calculation ("hours") and entry listing ("list") handle multi-day runs
-Force stop / switch with "--force" to add an entry that overlaps a stored one
-Vacation days that would overlap a stored holiday can be interactively removed""",
-            "2": """Half-day vacations and holidays; e.g. "free-days --add-vacation-day fri 0,5"
-Filter entries in "edit" and "remove" with --filter-category and --filter-message
-New export format "tng". Explicitly request "csv" for the old default
-Configurable rounding precision (see "config --default")
-Flag --month now only needs a month number (and optionally a year)""",
-        },
-    }
-
+    whatsnew_version: tuple[str, str] = ("1", "2")
     major, minor, *_ = version.split(".")
-    if major not in whatsnew_messages or minor not in whatsnew_messages[major]:
+    if (major, minor) != whatsnew_version:
         return
 
     message_shown_flag: str = f"whatsnew:{major}.{minor}"
@@ -159,8 +134,17 @@ Flag --month now only needs a month number (and optionally a year)""",
         return
     flags.set(message_shown_flag)
 
+    message: list[str] = [
+        'Half-day vacations and holidays; e.g. "free-days --add-vacation-day fri 0,5"',
+        'Filter entries in "edit" and "remove" with --filter-category and --filter-message',
+        'New export format "tng". Explicitly request "csv" for the old default',
+        'Configurable rounding precision (see "config --default")',
+        "Flag --month now only needs a month number (and optionally a year)",
+    ]
+
     print(
         f"Welcome to work version {major}.{minor}!\n\nHere's a summary of what's new:"
     )
-    print(textwrap.indent(whatsnew_messages[major][minor], "  - "))
+    for line in message:
+        print(f"  - {line}")
     print("\nRead more: https://vauhoch.zett.cc/work/releases/\n")

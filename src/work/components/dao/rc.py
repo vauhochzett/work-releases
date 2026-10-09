@@ -5,11 +5,7 @@
 import json
 from collections import ChainMap
 from collections.abc import Callable, Iterable, Mapping, MutableMapping
-from typing import (
-    IO,
-    Any,
-    Self,
-)
+from typing import IO, Any
 
 from work.components import consts
 from work.components.arguments import MODES
@@ -59,7 +55,7 @@ class RC:
         rounding_precision_k: 15,
     }
 
-    instance: Self | None = None
+    instance: "RC | None" = None
 
     def __new__(cls):
         """Initialize config with default values and user configuration.
@@ -70,6 +66,7 @@ class RC:
             return RC.instance
 
         if not RC_FILE.exists():
+            RC_FILE.parent.mkdir(parents=True, exist_ok=True)
             with RC_FILE.open("w", encoding="utf-8", newline="\n") as rc_file:
                 rc_file.write(RC.default_rc_content())
             print(
