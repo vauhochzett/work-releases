@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Date/time formatting"""
 
 import datetime as dt

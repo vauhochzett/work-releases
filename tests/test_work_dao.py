@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Unit tests for work_dao"""
 
 import datetime as dt

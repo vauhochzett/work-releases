@@ -1,9 +1,9 @@
-#!/usr/bin/env python3
 """Unit tests for util.py"""
 
 import datetime as dt
 import random
 import string
+from pathlib import Path
 
 import pytest  # pylint: disable-msg=import-error
 
@@ -18,6 +18,7 @@ from work.components.util import (
     is_continuous_period,
     minutes_difference,
     pluralize,
+    temporary_copy,
     verify_date_arguments,
 )
 
@@ -190,7 +191,7 @@ def test_continous_periods():
                 dt.date(2023, 2, 15),
                 dt.date(2023, 3, 15),
             ],
-            list(map(lambda d: [d], dates_4)),
+            [[d] for d in dates_4],
         ),
         (
             (dates_5_1 := [dt.date(2022, 7, 16), dt.date(2022, 7, 17)])
@@ -208,6 +209,36 @@ def test_pluralize():
     assert pluralize(0, "frank") == "0 franks"
     assert pluralize(1, "T") == "1 T"
     assert pluralize(10000, "mouse") == "10000 mouses"
+
+
+def test_temporary_copy(tmp_path: Path):
+    """Tests for util.temporary_copy()"""
+    original: Path = tmp_path / "work"
+    (original / "records").mkdir(parents=True)
+    (original / "records" / "file").write_text("content")
+    target: Path = tmp_path / "target"
+    target.mkdir()
+    (target / "file").write_text("content")
+    # Also test with a symlink to make sure it's resolved.
+    (original / "linked").symlink_to(target)
+
+    copy: Path = temporary_copy(original, prefix="test-")
+    assert copy.name == original.name
+    assert copy.parent.name.startswith("test-")
+    assert (copy / "records" / "file").read_text() == "content"
+
+    # Changes to the copy do not affect the original
+    (copy / "records" / "file").write_text("changed")
+    (copy / "linked" / "file").write_text("changed")
+    (copy / "new").touch()
+    assert (original / "records" / "file").read_text() == "content"
+    assert (target / "file").read_text() == "content"
+    assert not (original / "new").exists()
+
+    # A missing original results in no copy, but a usable parent directory
+    missing_copy: Path = temporary_copy(tmp_path / "missing")
+    assert not missing_copy.exists()
+    assert missing_copy.parent.is_dir()
 
 
 # Tests for the Color class

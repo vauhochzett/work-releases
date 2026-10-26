@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-
 """Protocol wrappers"""
 
 import atexit
@@ -9,6 +7,7 @@ import os
 import pathlib
 import re
 import shutil
+import sys
 import tempfile
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
@@ -145,11 +144,9 @@ class Record:
 
     def __repr__(self) -> str:
         """String representation (simple)"""
-        return "Record(start={!r}, end={!r}, category={!r}, message={!r})".format(
-            self.start,
-            self.end,
-            self.category,
-            self.message,
+        return (
+            f"Record(start={self.start!r}, end={self.end!r}, "
+            f"category={self.category!r}, message={self.message!r})"
         )
 
     def __eq__(self, other) -> bool:
@@ -344,7 +341,7 @@ class ProtocolMeta(ABC):
         year_dir: str = str(year) if year is not None else ""
         month_dir: str = f"{month:0>2}" if month is not None else ""
         day_file: str = (
-            "{:0>2}.{}".format(day, PROTOCOL_FILE_EXTENSION) if day is not None else ""
+            f"{day:0>2}.{PROTOCOL_FILE_EXTENSION}" if day is not None else ""
         )
 
         return os.path.join(year_dir, month_dir, day_file)
@@ -385,15 +382,15 @@ class ProtocolDay(ProtocolMeta):
                 try:
                     record = self._try_parse_from_row(row)
                 except Record.CorruptedProtocolRowError as err:
-                    raise IOError(f"{err}\n  In: {self.path}") from err
+                    raise OSError(f"{err}\n  In: {self.path}") from err
 
                 try:
                     entries.append(record)
                 except (OverlapError, SortError) as err:
-                    raise IOError(f"{err}\n  In: {self.path}") from err
+                    raise OSError(f"{err}\n  In: {self.path}") from err
 
         if 0 == len(entries):
-            raise IOError(f"Empty protocol file on disk: {self.path}")
+            raise OSError(f"Empty protocol file on disk: {self.path}")
 
         return entries.to_list()
 
@@ -415,7 +412,7 @@ class ProtocolDay(ProtocolMeta):
         """
 
         if not ts.date_equals(record.date, self.date):
-            raise IOError("Given start or end time lie on a different day!")
+            raise OSError("Given start or end time lie on a different day!")
 
         entries: list[Record] = self.entries
         if force:
@@ -425,7 +422,7 @@ class ProtocolDay(ProtocolMeta):
             entries_processed: list[Record] = sort_and_merge(entries)
         except OverlapError as ovl_err:
             ovl_err.trailer = f"In file: {self.path}"
-            raise ovl_err
+            raise
 
         self._write_out(records=entries_processed)
 
@@ -537,7 +534,7 @@ class ProtocolDay(ProtocolMeta):
 
 
 class ShadowProtocolDay(ProtocolDay):
-    """A `ProtocolDay` with tempfile storage for dry runs or similar."""
+    """A `ProtocolDay` with tempfile storage, e.g., to restore a previous state."""
 
     def __init__(self, date: dt.date):
         root: pathlib.Path = pathlib.Path(tempfile.mkdtemp())
@@ -620,18 +617,21 @@ class Protocol(ProtocolMeta):
 
                 if not children:
                     month.rmdir()
-                    print(f"Info: Removed empty directory {month.resolve()}.")
+                    print(
+                        f"Info: Removed empty directory {month.resolve()}.",
+                        file=sys.stderr,
+                    )
                     continue
 
                 for child in children:
                     if not child.is_file():
-                        raise IOError(
+                        raise OSError(
                             "Dirty protocol directory; expected day files, "
                             f'found folder "{child.resolve()}"'
                         )
                     match = re.fullmatch(DAY_FILE_PATTERN, child.name)
                     if not match:
-                        raise IOError(
+                        raise OSError(
                             "Dirty protocol directory; expected day files, "
                             f'found irregularly named file "{child.resolve()}"'
                             f"Expected pattern: {DAY_FILE_PATTERN}"
@@ -663,17 +663,17 @@ class Protocol(ProtocolMeta):
 
         if remove_parent_if_empty and not children:
             parent.rmdir()
-            print(f"Info: Removed empty directory {parent.resolve()}.")
+            print(f"Info: Removed empty directory {parent.resolve()}.", file=sys.stderr)
             return
 
         for child in children:
             if not child.is_dir():
-                raise IOError(
+                raise OSError(
                     f"Dirty protocol directory; expected {name_for_error} folders, "
                     f'found regular file: "{child.resolve()}"'
                 )
             if not re.fullmatch(child_pattern, child.name):
-                raise IOError(
+                raise OSError(
                     f"Dirty protocol directory; expected {name_for_error} folders, "
                     f'found irregularly named folder: "{child.resolve()}"\n'
                     f"Expected pattern: {child_pattern}"
@@ -745,7 +745,8 @@ def sort_and_merge(entries: list[Record], output: bool = True) -> list[Record]:
                     "Info: Detected mergeable entries in protocol. Merging...\n"
                     f"    {last_record.strf(TIME_FORMAT)}\n"
                     f"  + {next_record.strf(TIME_FORMAT)}\n"
-                    f"  = {merged_record.strf(TIME_FORMAT)}"
+                    f"  = {merged_record.strf(TIME_FORMAT)}",
+                    file=sys.stderr,
                 )
             result[last_insert] = merged_record
         except Record.UnmergeableError:

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Unit tests for dt_format.py"""
 
 import datetime as dt

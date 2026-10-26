@@ -37,12 +37,6 @@ class Flags:
         self._flags.extend(flags)
         self._write()
 
-    def remove(self, *flags: str) -> None:
-        """Remove given flag(s) from flag store. Accepts nonexistent flags."""
-        for flag in filter(lambda f: f in self._flags, flags):
-            self._flags.remove(flag)
-        self._write()
-
     def _write(self) -> None:
         """Write flags to disk."""
         # Ensure that the state directory exists before writing

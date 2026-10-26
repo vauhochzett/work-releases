@@ -56,7 +56,7 @@ class Timestamp:
     minute: int
 
     def __init__(self, hour: int, minute: int):
-        if hour not in range(0, 30):
+        if hour not in range(30):
             raise ValueError("hour must be in 0..29")
         # Check minute for validity by constructing a temporary dt.time object
         dt.time(0, minute)

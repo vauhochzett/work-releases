@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-
 """The DAO for the recess files."""
 
 import datetime as dt

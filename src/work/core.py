@@ -1,10 +1,7 @@
-#!/usr/bin/env python3
-
 import datetime as dt
 import pathlib
 import sys
 from collections import defaultdict, namedtuple
-from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import chain, cycle, islice
 from typing import (
@@ -74,7 +71,6 @@ class Work:
         self.recess_dao: RecessDao
         self.configuration: RC
         self.flags: Flags
-        self.dry_run: bool = False
 
         # Load environment variables
         Work.debug = env.get_bool(consts.ENV_DEBUG)
@@ -111,21 +107,27 @@ class Work:
         Work.debug = Work.debug or args.debug
 
         if Work.debug:
-            print("\n\n" + Color.color("   ! Debug mode active !", Color.RED) + "\n\n")
+            print(
+                "\n\n" + Color.color("   ! Debug mode active !", Color.RED) + "\n\n",
+                file=sys.stderr,
+            )
 
         # Dry run flag can only be set via arguments
-        self.dry_run = args.dry_run
+        dry_run: bool = args.dry_run
 
-        if self.dry_run:
-            print(">>> Dry run: Only output <<<")
+        if dry_run:
+            print(">>> Dry run: No changes will be saved <<<", file=sys.stderr)
 
         # Load flags (no checks)
         flag_file: pathlib.Path = FLAG_FILE if not Work.debug else FLAG_FILE_DEBUG
-        no_set_flags: bool = env.get_bool(consts.ENV_NO_SET_FLAGS)
+        no_set_flags: bool = env.get_bool(consts.ENV_NO_SET_FLAGS) or dry_run
         self.flags = Flags(flag_file, no_set_flags)
 
         # Connect DAO with normal or debug dir and load RC file
         self.base_dir = DIRECTORY if not Work.debug else DIRECTORY_DEBUG
+        # In dry run mode, operate on a temporary copy
+        if dry_run:
+            self.base_dir = util.temporary_copy(self.base_dir, prefix="work-dry-run-")
         self._connect(base_dir=self.base_dir)
 
         # Only verify the protocol and state for non-maintenance modes
@@ -216,7 +218,7 @@ class Work:
     def get_single_time(self, args) -> dt.datetime:
         """Resolve the single time argument (start, stop, switch)."""
 
-        allowed_modes: dict[str, list[str]] = dict()
+        allowed_modes: dict[str, list[str]] = {}
         # Also add aliases for the modes, as they are not replaced on the command line.
         for mode in [START_NAME, STOP_NAME, SWITCH_NAME]:
             allowed_modes[mode] = [mode] + self.configuration.aliases.get(mode, [])
@@ -378,8 +380,7 @@ class Work:
 
         self.ensure_valid_start_time(start_time=start_time)
 
-        if not self.dry_run:
-            self.dao.start_run(start_time, force=force)
+        self.dao.start_run(start_time, force=force)
 
     # stop #
 
@@ -421,10 +422,9 @@ class Work:
         )
 
         # Preconditions met: Run can be stopped.
-        if not self.dry_run:
-            self.dao.stop_run(
-                end_time=end_time, category=category, message=message, force=force
-            )
+        self.dao.stop_run(
+            end_time=end_time, category=category, message=message, force=force
+        )
         return util.minutes_difference(start=start_time, end=end_time)
 
     # add #
@@ -444,14 +444,13 @@ class Work:
             force=args.force,
         )
 
-        if not self.dry_run:
-            self.dao.add_protocol_entry(
-                start_time=start_time,
-                end_time=end_time,
-                category=args.category,
-                message=args.message,
-                force=args.force,
-            )
+        self.dao.add_protocol_entry(
+            start_time=start_time,
+            end_time=end_time,
+            category=args.category,
+            message=args.message,
+            force=args.force,
+        )
 
         formatted_start: str = start_time.strftime(TIME_FORMAT)
         # We specifically do not use ts.date_equals, as this also applies to midnight.
@@ -459,11 +458,9 @@ class Work:
             formatted_start = dt_format.readable_dt(start_time)
         added_time: float = util.minutes_difference(start=start_time, end=end_time)
         print(
-            "Added a record from {} to {} ({} recorded)".format(
-                formatted_start,
-                dt_format.readable_dt(end_time),
-                self._timedelta_str(added_time),
-            )
+            f"Added a record from {formatted_start} to "
+            f"{dt_format.readable_dt(end_time)} "
+            f"({self._timedelta_str(added_time)} recorded)"
         )
 
     def _can_i_add_this(
@@ -531,11 +528,9 @@ class Work:
             )
         else:
             print(
-                "Stopped work at {} ({} recorded) and restarted at {}".format(
-                    switch_time.strftime(TIME_FORMAT),
-                    self._timedelta_str(run_length),
-                    readable_switch_time(restart_time),
-                )
+                f"Stopped work at {switch_time.strftime(TIME_FORMAT)} "
+                f"({self._timedelta_str(run_length)} recorded) "
+                f"and restarted at {readable_switch_time(restart_time)}"
             )
 
     def _switch(
@@ -600,8 +595,7 @@ class Work:
             print("No active run")
             return
 
-        if not self.dry_run:
-            self.dao.cancel_run()
+        self.dao.cancel_run()
         print("Run cancelled")
 
     # resume #
@@ -623,9 +617,8 @@ class Work:
             )
 
         last_today: Record = records_today[-1]
-        if not self.dry_run:
-            protocol.remove(record=last_today)
-            self.dao.update_info_file()
+        protocol.remove(record=last_today)
+        self.dao.update_info_file()
 
         print(f"Record {last_today.strftime(TIME_FORMAT)} removed. Resuming...")
         self._start(start_time=last_today.start, force=args.force)
@@ -649,9 +642,10 @@ class Work:
                 + f" to start work at {dt_format.readable_dt(active_start)}"
             )
         else:
-            output = Color.color("Active", Color.BLUE) + " since {} ({})".format(
-                dt_format.readable_dt(active_start),
-                self._timedelta_str(minutes_active_run),
+            output = (
+                Color.color("Active", Color.BLUE)
+                + f" since {dt_format.readable_dt(active_start)} "
+                + f"({self._timedelta_str(minutes_active_run)})"
             )
 
         if args.oneline:
@@ -704,8 +698,9 @@ class Work:
             work_until: dt.datetime = prospective_start + dt.timedelta(
                 minutes=minutes_to_work - minutes_protocol
             )
-            output += "{} left (until {})".format(
-                minutes_left_delta_str, work_until.strftime(TIME_FORMAT)
+            output += (
+                f"{minutes_left_delta_str} left "
+                f"(until {work_until.strftime(TIME_FORMAT)})"
             )
 
             output += new_section_line() + "Week balance: "
@@ -1337,8 +1332,7 @@ class Work:
             active_run_row[0] = Color.color(active_run_time_str, Color.BLUE)
             prin_table.add_row(active_run_row)
 
-        for printable_row in prin_table.printable_str():
-            result.append(printable_row)
+        result.extend(prin_table.printable_str())
 
         if len(records) > 0:
             result[0] = Color.bold(result[0])
@@ -1363,9 +1357,9 @@ class Work:
             selected_days[i - 1] == selected_days[i] - dt.timedelta(days=1)
             for i in range(1, len(selected_days))
         ):
-            none_found_msg += " for the period from {} to {}".format(
-                selected_days[0].strftime(DATE_FORMAT),
-                selected_days[-1].strftime(DATE_FORMAT),
+            none_found_msg += (
+                f" for the period from {selected_days[0].strftime(DATE_FORMAT)} "
+                f"to {selected_days[-1].strftime(DATE_FORMAT)}"
             )
         else:
             none_found_msg += " for the selected days:\n{}".format(
@@ -1433,7 +1427,6 @@ class Work:
     ) -> list[str]:
         """Create a view for the given protocol records by category."""
 
-        result: list[str] = []
         records_by_category: defaultdict[str, list[Record]] = defaultdict(list)
         for record in records:
             records_by_category[record.category].append(record)
@@ -1478,9 +1471,7 @@ class Work:
             ]
         )
 
-        for printable_row in prin_table.printable_str():
-            result.append(printable_row)
-        return result
+        return prin_table.printable_str()
 
     def view_balance(self, period: list[dt.date], records: list[Record]) -> list[str]:
         """Create a view of the balance development over the given records."""
@@ -1594,8 +1585,7 @@ class Work:
         )
 
         result: list[str] = []
-        for printable_row in prin_table.printable_str():
-            result.append(printable_row)
+        result.extend(prin_table.printable_str())
         return result
 
     class DateBuckets:
@@ -1715,8 +1705,10 @@ class Work:
     def export(self, args) -> None:
         """Export any day or range of days in a chosen format."""
         if args.export_format is None:
-            print(f"Please select an export format: {', '.join(EXPORT_FORMATS)}")
-            return
+            raise InvalidOperationWarning.cant(
+                "export",
+                because=f"no format selected (choose one of: {', '.join(EXPORT_FORMATS)})",
+            )
         if not hasattr(Exporter, args.export_format):
             raise RuntimeError(f"Formatting option {args.export_format} not understood")
 
@@ -1731,7 +1723,12 @@ class Work:
         elif args.export_format == "tng":
             if args.merge not in [None, "squash", "reduce"]:
                 raise ValueError(f"Unknown merge option: {args.merge}")
-            exporter.tng(self.recess_dao, args.merge, self.configuration.expected_hours)
+            exporter.tng(
+                self.recess_dao,
+                args.merge,
+                self.configuration.expected_hours,
+                args.vacation_category,
+            )
         else:
             raise ValueError(f'Unknown export format "{args.export_format}"')
 
@@ -1779,9 +1776,8 @@ class Work:
                 )
 
             user_choice = input(
-                "Change\n\t{}\nto\n\t{}\n? [Y/n]\n".format(
-                    record.strf(TIME_FORMAT), new_record.strf(TIME_FORMAT)
-                )
+                f"Change\n\t{record.strf(TIME_FORMAT)}\n"
+                f"to\n\t{new_record.strf(TIME_FORMAT)}\n? [Y/n]\n"
             )
             if user_choice.lower() in ["", "y"]:
                 modification_buffer.append((record, new_record))
@@ -1810,10 +1806,6 @@ class Work:
                 f"  {ovl_err.right.strf(TIME_FORMAT)}\n"
                 "Aborting."
             ) from ovl_err
-
-        # We implement the dry run indirectly, by reverting the changes again.
-        if self.dry_run:
-            shadow.overwrite(protocol)
 
         self._end_manipulation_mode(num_edited=edited, verb="edited")
 
@@ -1985,20 +1977,17 @@ class Work:
     def recess(self, args) -> None:
         """Manage recess days, a.k.a. vacation days or holidays (add, remove, list)."""
 
-        action: Callable | None = None
-        output: str = ""
-
         if args.add_vacation:
             if len(args.add_vacation) != 2:
                 raise ValueError("Expects two arguments!")
-            action, output = self._recess_add_vacation(args.add_vacation, factor="1")
+            self._recess_add_vacation(args.add_vacation, factor="1")
         elif args.add_vacation_day:
             if len(args.add_vacation_day) != 2:
                 raise ValueError("Expects two arguments!")
             day_arg, factor = args.add_vacation_day
             if not is_factor(factor):
                 raise ValueError(f"FACTOR may be one of: {' / '.join(FACTORS)}")
-            action, output = self._recess_add_vacation([day_arg], factor)
+            self._recess_add_vacation([day_arg], factor)
         elif args.add_holiday:
             if len(args.add_holiday) not in [1, 2]:
                 raise ValueError("Expects one or two arguments!")
@@ -2007,8 +1996,8 @@ class Work:
             if not is_factor(factor):
                 raise ValueError(f"FACTOR may be one of: {' / '.join(FACTORS)}")
             holiday = Holiday(date=holi_day, factor=factor)
-            action = lambda: self.recess_dao.add([holiday])
-            output = (
+            self.recess_dao.add([holiday])
+            print(
                 f"Added {self._recess_name(holiday)} "
                 f"on {holiday.date.strftime(DATE_FORMAT)}"
             )
@@ -2022,8 +2011,8 @@ class Work:
                     f"Invalid value {args.add_reduced_day[1]} for HOURS; expects float."
                 ) from val_err
             rh_day = ReducedHourDay(date=redu_day, hours=hours)
-            action = lambda: self.recess_dao.add([rh_day])
-            output = (
+            self.recess_dao.add([rh_day])
+            print(
                 f"Added {self._recess_name(rh_day)} on "
                 f"{rh_day.date.strftime(DATE_FORMAT)} with {rh_day.hours} hours"
             )
@@ -2031,17 +2020,11 @@ class Work:
             remove_dates: list[dt.date] = [
                 dt_parse.resolve_day_argument(r) for r in args.remove
             ]
-            action, output = self._recess_remove(remove_dates)
-
-        if action is None:
+            self._recess_remove(remove_dates)
+        else:
             # Default: List (even if no mode was selected)
             list_year = args.list or dt.date.today().year
             self._list_recess_days(year=list_year)
-            return
-
-        if not self.dry_run:
-            action()
-        print(output)
 
     @staticmethod
     def _recess_name(recess: Recess) -> str:
@@ -2056,7 +2039,7 @@ class Work:
             recess_name = f"half {recess_name}"
         return recess_name
 
-    def _recess_remove(self, dates: list[dt.date]) -> tuple[Callable, str]:
+    def _recess_remove(self, dates: list[dt.date]) -> None:
         """
         Remove the recess days on the given dates. If a date has multiple recess days,
         asks the user which to remove.
@@ -2089,16 +2072,13 @@ class Work:
             print()
 
         if len(removals) == 0:
-            return lambda: None, "No free days selected. Did nothing."
+            print("No free days selected. Did nothing.")
+            return
 
-        return (
-            lambda: self.recess_dao.remove(removals),
-            f"Removed {util.pluralize(len(removals), 'free day')}",
-        )
+        self.recess_dao.remove(removals)
+        print(f"Removed {util.pluralize(len(removals), 'free day')}")
 
-    def _recess_add_vacation(
-        self, date_args: list[str], factor: Factor
-    ) -> tuple[Callable, str]:
+    def _recess_add_vacation(self, date_args: list[str], factor: Factor) -> None:
         """
         Add a vacation for the given period.
 
@@ -2128,10 +2108,8 @@ class Work:
 
             for its_recess in self.recess_dao.get_recesses_for(day):
                 if isinstance(its_recess, ReducedHourDay):
-                    return (
-                        lambda: None,
-                        "Selected period overlaps a reduced hour day. Did nothing.",
-                    )
+                    print("Selected period overlaps a reduced hour day. Did nothing.")
+                    return
                 elif isinstance(its_recess, Holiday):
                     # A half-day holiday can be combined with a half-day vacation.
                     if its_recess.half_day and factor == "0,5":
@@ -2161,7 +2139,8 @@ class Work:
             )
             # Free days cannot overlap, so we do nothing if the holidays are kept.
             if user_says.lower().strip() == "n":
-                return lambda: None, "Selected period overlaps a holiday. Did nothing."
+                print("Selected period overlaps a holiday. Did nothing.")
+                return
 
             days_to_remove.extend(holidays_in_period)
 
@@ -2172,21 +2151,22 @@ class Work:
             if day not in days_to_remove
         ]
         if len(vacations) == 0:
-            return lambda: None, "No vacation days remained. Did nothing."
+            print("No vacation days remained. Did nothing.")
+            return
 
-        def action():
-            self.recess_dao.add(vacations)
+        self.recess_dao.add(vacations)
 
         first_v: Vacation = vacations[0]
         if len(date_args) == 1:
             assert len(vacations) == 1
-            return action, (
+            print(
                 f"Added {self._recess_name(first_v)} on "
                 f"{first_v.date.strftime(DATE_FORMAT)}"
             )
+            return
 
         last_v: Vacation = vacations[-1]
-        return action, (
+        print(
             f"Added vacation from {first_v.date.strftime(DATE_FORMAT)} "
             f"to {last_v.date.strftime(DATE_FORMAT)}"
         )

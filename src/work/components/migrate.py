@@ -1,6 +1,7 @@
 """Temporary migration code between program versions."""
 
 import datetime as dt
+import sys
 import textwrap
 from typing import Protocol
 
@@ -29,17 +30,18 @@ def migrate_free_days(flags: IFlags, recess_dao: RecessDao):
         return
 
     print(
-        "\nMigrating the recess files to support half-day vacations and holidays...\n"
+        "\nMigrating the recess files to support half-day vacations and holidays...\n",
+        file=sys.stderr,
     )
     for file in recess_dao.directory.iterdir():
         # pylint: disable=protected-access
         year: int = dt.datetime.strptime(file.name, f"%Y.{RECESS_FILE_EXTENSION}").year
         its_file: RecessFile = recess_dao._get(year)
         assert its_file.file.exists()
-        print(f"{year}... ✓")
+        print(f"{year}... ✓", file=sys.stderr)
         its_file._write_out()
 
-    print("\nRecess migration done.\n")
+    print("\nRecess migration done.\n", file=sys.stderr)
 
 
 # <MIGRATE-midnight> Added in v1.1, to be removed in v1.3 #
@@ -143,8 +145,9 @@ def print_whats_new_in(version: str, flags: IFlags):
     ]
 
     print(
-        f"Welcome to work version {major}.{minor}!\n\nHere's a summary of what's new:"
+        f"Welcome to work version {major}.{minor}!\n\nHere's a summary of what's new:",
+        file=sys.stderr,
     )
     for line in message:
-        print(f"  - {line}")
-    print("\nRead more: https://vauhoch.zett.cc/work/releases/\n")
+        print(f"  - {line}", file=sys.stderr)
+    print("\nRead more: https://vauhoch.zett.cc/work/releases/\n", file=sys.stderr)

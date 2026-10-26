@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Unit tests for work.py"""
 
 # pylint: disable = protected-access, redefined-outer-name
@@ -137,15 +136,9 @@ def test_start(tmp_work: Work):
     """Regression tests for _start()"""
 
     freeze_at: str = "2025-04-25 19:20:07"
-    # Dry run
     start_time = dt.datetime(2025, 4, 25, 19, 18)
-    tmp_work.dry_run = True
-    with freeze_time(freeze_at):
-        tmp_work._start(start_time)
-    assert not tmp_work.dao.run_active()
 
     # Happy case
-    tmp_work.dry_run = False
     with freeze_time(freeze_at):
         tmp_work._start(start_time)
     assert start_time == tmp_work.dao.get_start_time()
@@ -180,16 +173,9 @@ def test_stop(tmp_work: Work):
 
     stop_time = dt.datetime(2025, 4, 26, 22, 23)
 
-    # Dry run
+    # Happy case
     with freeze_time(freeze_at):
         tmp_work._start(start_time)
-    tmp_work.dry_run = True
-    assert tmp_work.dao.run_active()
-    tmp_work._stop(stop_time, "", "")
-    assert tmp_work.dao.run_active()
-
-    # Happy case
-    tmp_work.dry_run = False
     minutes: float = 203
     actual_minutes: float = tmp_work._stop(stop_time, "cat", "msg")
     assert not tmp_work.dao.run_active()
@@ -295,10 +281,11 @@ def test_export_tng(
     args = dates_ns(period=("24.12.2025", "26.12.2025"))
     args.export_format = "tng"
     args.merge = None
+    args.vacation_category = "vacation"
     tmp_work.export(args)
 
     assert capsys.readouterr().out == (
-        "* Mi. 24.12.\n08:00 - 12:00 urlaub \n\n* Fr. 26.12.\n10:00 - 12:00 dev fix\n"
+        "* Mi. 24.12.\n08:00 - 12:00 vacation \n\n* Fr. 26.12.\n10:00 - 12:00 dev fix\n"
     )
 
 

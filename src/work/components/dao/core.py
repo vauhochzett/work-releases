@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-
 """The DAO for the work module."""
 
 import datetime as dt
@@ -106,7 +104,7 @@ class WorkDao:
         """Start a run at the given time. Raises on invalid operation."""
 
         if not force and self.run_file.exists():
-            raise IOError(
+            raise OSError(
                 f'File "{self.run_file.resolve()}" exists already! Could not create.'
             )
 
@@ -301,10 +299,9 @@ class WorkDao:
 
         # Version as expected?
         if self.info_file.records_version != RECORDS_VERSION:
-            raise IOError(
-                "Unexpected records version {}, expected {}".format(
-                    self.info_file.records_version, RECORDS_VERSION
-                )
+            raise OSError(
+                f"Unexpected records version {self.info_file.records_version}, "
+                f"expected {RECORDS_VERSION}"
             )
 
     def verify_protocol(self) -> None:
@@ -347,9 +344,11 @@ class WorkDao:
         directory: pathlib.Path
         for directory in [self.work_directory, self.records_directory]:
             if not directory.exists():
-                print(f"Initialized the directory {directory.resolve()}")
+                print(
+                    f"Initialized the directory {directory.resolve()}", file=sys.stderr
+                )
             elif not directory.is_dir():
-                raise IOError(
+                raise OSError(
                     f"Directory path {directory.resolve()} is taken by a file; please delete it."
                 )
 
@@ -443,6 +442,6 @@ class WorkDao:
                 self.cache = dt.datetime.strptime(content.strip(), DATETIME_FORMAT)
                 return self.cache
             except ValueError as val_error:
-                raise IOError(
+                raise OSError(
                     f"Invalid run file! Please delete or fix. (Path: {self.resolve()})"
                 ) from val_error

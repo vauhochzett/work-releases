@@ -1,6 +1,6 @@
 [project]
 name = "work"
-version = "1.2.1"
+version = "1.2.2"
 description = "Manual time tracking via a CLI that works similarly to git."
 authors = [{name = "vauhochzett", email = "vauhoch@zett.cc>"}]
 readme = "README.md"
@@ -28,6 +28,9 @@ work = "work:cli"
 requires = ["uv_build>=0.8.4,<0.9.0"]
 build-backend = "uv_build"
 
+[tool.ruff.lint]
+ignore = ["DTZ"]  # log store local wall-clock time
+
 [tool.pylint."messages control"]
 disable = ["consider-using-f-string", "no-else-return"]
 
@@ -36,3 +39,4 @@ project-includes = [
     "**/*.py*",
     "**/*.ipynb",
 ]
+search-path = [".", "src"]

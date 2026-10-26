@@ -39,11 +39,13 @@ class Exporter:
         recess_dao: RecessDao,
         merge: MergeStrategy,
         expected_hours: dict[str, float],
+        vacation_category: str,
     ) -> None:
         """
         Export in "tng" format.
 
         :param expected_hours: The hours expected on each day of the week.
+        :param vacation_category: The category used for exported vacation entries.
         """
 
         warnings: list[str] = []
@@ -66,7 +68,7 @@ class Exporter:
                 vacation: Vacation = vacations[0]
                 vac_rec_start = dt.datetime.combine(date, dt.time(8, 0))
                 vac_rec_end = vac_rec_start + vacation.length(regular)
-                vacation_record = Record(vac_rec_start, vac_rec_end, "urlaub")
+                vacation_record = Record(vac_rec_start, vac_rec_end, vacation_category)
                 vacation_added: bool = self._tng_add_vacation(records, vacation_record)
 
                 # Fallback: Export separately and let user resolve manually

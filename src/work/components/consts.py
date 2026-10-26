@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-
 """Shared constants"""
 
 import os
@@ -67,3 +65,4 @@ WEEKDAYS: list[str] = [
     "Sunday",
 ]
 ALLOWED_WORK_HOURS: tuple[float, float] = (0.0, 24.0)
+TNG_VACATION_CATEGORY: str = "urlaub"

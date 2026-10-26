@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Argument names and the `Arguments` class."""
 
 import argparse
@@ -198,7 +197,7 @@ class Arguments:
             help="show a longer help output, similar to a man page, and exit")
         parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {consts.VERSION}")
         parser.add_argument("-d", "--debug", action="store_true", help=argparse.SUPPRESS)
-        parser.add_argument("-y", "--dry-run", action="store_true", help="only print output")
+        parser.add_argument("-y", "--dry-run", action="store_true", help="run without saving any changes")
         # fmt: on
 
         modes = parser.add_subparsers(
@@ -523,6 +522,15 @@ class Arguments:
                 '"reduce": Only merge empty or very short (< 15 min) entries.'
             ),
         )
+        tng_export_mode.add_argument(
+            "--vacation-category",
+            metavar="CATEGORY",
+            default=consts.TNG_VACATION_CATEGORY,
+            help=(
+                "Override the category for exported vacation entries "
+                f'(default: "{consts.TNG_VACATION_CATEGORY}").'
+            ),
+        )
 
         edit_mode.set_defaults(func=program.edit)
 
@@ -670,44 +678,75 @@ class Arguments:
 
         print("\n\n" + Color.bold("EXTENDED HELP"), end="")
 
-        # fmt: off
         print(
             new_epilog(
                 title="rounding",
                 content=[
-                    "Times are rounded in your favor, to the next full 15 minutes, when "
-                        'you enter "now" instead of an exact time. For example:',
+                    (
+                        "Times are rounded in your favor, to the next full 15 minutes, "
+                        'when you enter "now" instead of an exact time. For example:'
+                    ),
                     '- "work start now" at 10:14 starts at 10:00',
                     '- "work stop now" at 19:01 stops at 19:15',
-                    'To override the rounding mode, use the keywords "now+", "now-", or '
-                        '"now!", which coerce rounding up, down, or prevent rounding, '
-                        "respectively."
+                    (
+                        'To override the rounding mode, use the keywords "now+", "now-", '
+                        'or "now!", which coerce rounding up, down, or prevent '
+                        "rounding, respectively."
+                    ),
+                    "The rounding precision can be set in the run-time configuration.",
                 ],
             )
             + new_epilog(
                 title="expected hours",
                 content=[
-                    "For some sub-functions (mainly status and hours), you will be nudged to work "
-                        "no more, but also no less, than the expected hours. By default, work will "
-                        "expect 8 hours for every workday (Mon–Fri). Change the default by editing "
-                        "the run-time configuration. To define individual days where less hours "
-                        "should be expected, use the free-days command:",
-                    '- "free-days --add-vacation" for vacations (expect 0 hours)',
-                    '- "free-days --add-holiday" for public holidays (expect 0 hours)',
-                    '- "free-days --add-reduced-day" for part-time days (expect < 8 hours)',
+                    (
+                        "For some sub-functions (mainly status and hours), you will be "
+                        "nudged to work no more, but also no less, than the expected "
+                        "hours. By default, work will expect 8 hours for every "
+                        "workday (Mon–Fri). Change the default by editing the "
+                        "run-time configuration. To define individual days where "
+                        "less hours should be expected, use the free-days command:"
+                    ),
+                    '- "free-days --add-vacation DAY DAY" for vacations',
+                    '- "free-days --add-holiday DAY [FACTOR]" for (half-day) holidays',
+                    'Other variants exist, e.g., for half-day vacations; see "free-days -h".',
                 ],
             )
             + new_epilog(
                 title="balance",
                 content=[
-                    "Based on the expected hours and the time worked, two balances are "
-                        "calculated:",
-                    '1) Week balance (shown in "status"): Total over-/undertime accumulated over '
-                        "the current week (starting Monday), up to the day before today.",
-                    '2) Current balance (shown in "hours"): This shows the hours you need to work '
-                        "on the current day and how many are remaining.",
-                    'To check your balance development over other periods, use "view balance".'
+                    (
+                        "Based on the expected hours and the time worked, two balances "
+                        "are calculated:"
+                    ),
+                    (
+                        '1) Week balance (shown in "status"): Total over-/undertime '
+                        "accumulated over the current week (starting Monday), up to "
+                        "the day before today."
+                    ),
+                    (
+                        '2) Current balance (shown in "hours"): This shows the hours you '
+                        "need to work on the current day and how many are remaining."
+                    ),
+                    'To check your balance development over other periods, use "view balance".',
+                ],
+            )
+            + new_epilog(
+                title="configuration",
+                content=[
+                    (
+                        'Use "config --path" to locate the run-time configuration file '
+                        'and "config --default" to see what can be configured.'
+                    ),
+                ],
+            )
+            + new_epilog(
+                title="dry run",
+                content=[
+                    (
+                        'With "--dry-run", work simulates your command without modifying '
+                        "your records. Commands otherwise behave exactly the same."
+                    ),
                 ],
             )
         )
-        # fmt: on

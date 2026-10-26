@@ -1,11 +1,10 @@
-#!/usr/bin/env python3
-
 """The DAO for the runtime configuration file."""
 
 import json
+import sys
 from collections import ChainMap
 from collections.abc import Callable, Iterable, Mapping, MutableMapping
-from typing import IO, Any
+from typing import IO, Any, ClassVar
 
 from work.components import consts
 from work.components.arguments import MODES
@@ -28,7 +27,7 @@ class RCError(OSError):
     """Error in runtime configuration file"""
 
     def __init__(self, msg):
-        super().__init__("RC file erroneous! {}".format(msg))
+        super().__init__(f"RC file erroneous! {msg}")
 
 
 class RC:
@@ -39,7 +38,7 @@ class RC:
     macros_k = "macros"
     rounding_precision_k = "rounding_precision"
 
-    default_config: dict[str, Any] = {
+    default_config: ClassVar[dict[str, Any]] = {
         expected_hours_k: dict(zip(consts.WEEKDAYS, [8.0] * 5 + [0.0] * 2)),
         aliases_k: {
             "status": ["s"],
@@ -71,7 +70,8 @@ class RC:
                 rc_file.write(RC.default_rc_content())
             print(
                 f"Configuration file with default values created at {RC_FILE}\n"
-                '  Check and edit the file with "$EDITOR (work config --path)".\n'
+                '  Check and edit the file with "$EDITOR (work config --path)".\n',
+                file=sys.stderr,
             )
 
         user_config: dict
@@ -143,7 +143,7 @@ class RC:
         """Add a configuration that overrides the default and user configurations."""
         rc = RC()
         if len(rc._config.maps) < 3:
-            rc._config = rc._config.new_child(dict())
+            rc._config = rc._config.new_child({})
         rc._config.update(kwargs)
 
     @staticmethod
@@ -213,7 +213,7 @@ class RC:
         if not isinstance(aliases, Mapping):
             raise RCError(f'"{RC.aliases_k}" expects a mapping.')
 
-        for key in aliases.keys():
+        for key in aliases:
             if key not in MODES:
                 raise RCError(
                     f'Key "{key}" is not a valid command name. '

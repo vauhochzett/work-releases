@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Unit tests for dt_parse.py"""
 
 import datetime as dt
@@ -62,7 +61,7 @@ def test_resolve_time_argument():
 
     # delta may be [0,  14]
     for actual_result_down in actual_results_down:
-        assert delta(expected_result, actual_result_down) in range(0, 15)
+        assert delta(expected_result, actual_result_down) in range(15)
     # delta may be [-14, 0]
     for actual_result_up in actual_results_up:
         assert delta(expected_result, actual_result_up) in range(-14, 1)

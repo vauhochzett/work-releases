@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Smart date/time parsing"""
 
 import datetime as dt

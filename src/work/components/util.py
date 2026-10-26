@@ -1,12 +1,14 @@
-#!/usr/bin/env python3
-
 """Utils for the work module."""
 
+import atexit
 import datetime as dt
 import re
+import shutil
+import tempfile
 import textwrap
 from collections import Counter
 from fnmatch import fnmatch
+from pathlib import Path
 
 
 def contains_capital_letter(value: str) -> bool:
@@ -121,10 +123,21 @@ def wrap_and_indent(*paragraphs: str, width=80, prefix="") -> str:
     return "\n".join(result)
 
 
-def pluralize(number: int | float, item: str) -> str:
+def pluralize(number: float, item: str) -> str:
     """Return "<number> <item>" and append "s" if the given number is not 1."""
     postfix: str = "s" if number != 1 else ""
     return f"{number} {item}{postfix}"
+
+
+def temporary_copy(directory: Path, prefix: str | None = None) -> Path:
+    """Create a full temporary copy of `directory`, which is removed on exit."""
+    temp_root = Path(tempfile.mkdtemp(prefix=prefix))
+    atexit.register(shutil.rmtree, temp_root, ignore_errors=True)
+    copy: Path = temp_root / directory.name
+    if directory.exists():
+        # Copies the targets of symlinks (symlinks=False), not the links
+        shutil.copytree(directory, copy)
+    return copy
 
 
 class Color:
@@ -140,9 +153,7 @@ class Color:
     def color(text: str, clr_code: int, background: bool = False) -> str:
         """Color text with given color."""
         fg_bg_code = "38" if not background else "48"
-        return Color._format(
-            text=text, format_code="{};5;{}".format(fg_bg_code, clr_code)
-        )
+        return Color._format(text=text, format_code=f"{fg_bg_code};5;{clr_code}")
 
     @staticmethod
     def bold(text: str) -> str:
@@ -151,7 +162,7 @@ class Color:
 
     @staticmethod
     def _format(text: str, format_code: str) -> str:
-        return "\x1b[{}m{}\x1b[0m".format(format_code, text)
+        return f"\x1b[{format_code}m{text}\x1b[0m"
 
     @staticmethod
     def clear(text: str) -> str:
@@ -197,13 +208,11 @@ class PrinTable:
                 formatted_row.append(col.ljust(len(col) + delta_len))
             formatted_rows.append(formatted_row)
 
-        offset: int = 0
-        for insert_idx, char in self.lines.items():
+        for offset, (insert_idx, char) in enumerate(self.lines.items()):
             line_row: list[str] = []
             for width in col_widths.values():
                 line_row.append((width * char)[:width])
             formatted_rows.insert(insert_idx + offset, line_row)
-            offset += 1
 
         return formatted_rows
 

@@ -37,7 +37,9 @@ def generate():
         "\n",
         "# 1. Main program flags\n",
         f'complete --command {NAME} --short h --long help --description "show help text and exit" {condition_no_subcmd}\n',
-        f'complete --command {NAME} --short v --long version --description "show program\'s version number and exit" {condition_no_subcmd}\n',
+        f'complete --command {NAME} --short H --long help-verbose --description "show a longer help output and exit" {condition_no_subcmd}\n',
+        f'complete --command {NAME} --short V --long version --description "show program\'s version number and exit" {condition_no_subcmd}\n',
+        f'complete --command {NAME} --short y --long dry-run --description "run without saving any changes" {condition_no_subcmd}\n',
         "\n",
         "# 2. Offer main modes if no sub-command has been entered\n",
     ]

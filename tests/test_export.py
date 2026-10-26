@@ -1,9 +1,9 @@
-#!/usr/bin/env python3
 """Unit tests for container.py"""
 
 import datetime as dt
 import pathlib
 from io import StringIO
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -12,7 +12,12 @@ from work.components import consts, export
 from work.components.container import Record
 from work.components.dao.recess import Holiday, RecessDao, Vacation
 
-EXPECTED_HOURS: dict[str, float] = dict.fromkeys(consts.WEEKDAYS, 8.0)
+# Default kwargs for the TNG export
+TNG_KWARGS: dict[str, Any] = {
+    "merge": None,
+    "expected_hours": dict.fromkeys(consts.WEEKDAYS, 8.0),
+    "vacation_category": "urlaub",
+}
 
 
 @pytest.fixture(name="recess_dao_mock")
@@ -38,9 +43,7 @@ def test_tng_export_nothing():
     """Corner case of an empty selection."""
 
     target = StringIO()
-    export.Exporter(target, dict()).tng(
-        MagicMock(), merge=None, expected_hours=EXPECTED_HOURS
-    )
+    export.Exporter(target, {}).tng(MagicMock(), **TNG_KWARGS)
     assert target.getvalue() == ""
 
 
@@ -78,9 +81,7 @@ def test_tng_export_base(recess_dao_mock):
     )
 
     target = StringIO()
-    export.Exporter(target, to_export).tng(
-        recess_dao_mock, merge=None, expected_hours=EXPECTED_HOURS
-    )
+    export.Exporter(target, to_export).tng(recess_dao_mock, **TNG_KWARGS)
     assert target.getvalue() == expected
 
 
@@ -150,9 +151,7 @@ def test_tng_export_vacation(
     ) + expected_export
 
     target = StringIO()
-    export.Exporter(target, to_export).tng(
-        tmp_recess_dao, merge=None, expected_hours=EXPECTED_HOURS
-    )
+    export.Exporter(target, to_export).tng(tmp_recess_dao, **TNG_KWARGS)
     assert target.getvalue() == expected
 
 
@@ -185,9 +184,7 @@ def test_tng_export_half_holiday_and_half_vacation(
     )
 
     target = StringIO()
-    export.Exporter(target, to_export).tng(
-        tmp_recess_dao, merge=None, expected_hours=EXPECTED_HOURS
-    )
+    export.Exporter(target, to_export).tng(tmp_recess_dao, **TNG_KWARGS)
     assert target.getvalue() == expected
 
 
@@ -196,11 +193,11 @@ def test_tng_export_vacation_length_by_weekday(tmp_recess_dao: RecessDao):
 
     friday = dt.date(2025, 9, 26)
     tmp_recess_dao.add([Vacation(friday, "0,5")])
-    expected_hours: dict[str, float] = {**EXPECTED_HOURS, "Friday": 6.0}
+    expected_hours: dict[str, float] = {**TNG_KWARGS["expected_hours"], "Friday": 6.0}
 
     target = StringIO()
     export.Exporter(target, {friday: []}).tng(
-        tmp_recess_dao, merge=None, expected_hours=expected_hours
+        tmp_recess_dao, **(TNG_KWARGS | {"expected_hours": expected_hours})
     )
     assert target.getvalue() == "* Fr. 26.09.\n08:00 - 11:00 urlaub \n"
 
@@ -221,9 +218,7 @@ def test_tng_export_holiday_without_vacation(
     _add(to_export, half_holiday, [])
 
     target = StringIO()
-    export.Exporter(target, to_export).tng(
-        tmp_recess_dao, merge=None, expected_hours=EXPECTED_HOURS
-    )
+    export.Exporter(target, to_export).tng(tmp_recess_dao, **TNG_KWARGS)
     assert target.getvalue() == "* Do. 25.12.\n10:00 - 12:00 dev \n"
 
 
@@ -290,9 +285,7 @@ def test_tng_export_merge_none_and_squash(recess_dao_mock):
 
     # DON'T merge
     target = StringIO()
-    export.Exporter(target, to_export).tng(
-        recess_dao_mock, merge=None, expected_hours=EXPECTED_HOURS
-    )
+    export.Exporter(target, to_export).tng(recess_dao_mock, **TNG_KWARGS)
     assert target.getvalue() == unmerged
 
     # MERGE
@@ -318,7 +311,7 @@ def test_tng_export_merge_none_and_squash(recess_dao_mock):
 
     target = StringIO()
     export.Exporter(target, to_export).tng(
-        recess_dao_mock, merge="squash", expected_hours=EXPECTED_HOURS
+        recess_dao_mock, **(TNG_KWARGS | {"merge": "squash"})
     )
     assert target.getvalue() == merged
 
@@ -393,7 +386,7 @@ def test_tng_export_merge_reduce(recess_dao_mock):
 
     target = StringIO()
     export.Exporter(target, to_export).tng(
-        recess_dao_mock, merge="reduce", expected_hours=EXPECTED_HOURS
+        recess_dao_mock, **(TNG_KWARGS | {"merge": "reduce"})
     )
     assert target.getvalue() == reduced
 
