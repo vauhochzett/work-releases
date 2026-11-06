@@ -187,11 +187,63 @@ def test_stop(tmp_work: Work):
     assert entries[0].get_minutes() == minutes
 
 
-# TODO yet to implement
-@pytest.mark.xfail
 def test_add(tmp_work: Work):
     """Regression tests for _add()"""
-    raise NotImplementedError()
+
+    start_time = dt.datetime(2025, 5, 1, 10, 0)
+    end_time = dt.datetime(2025, 5, 1, 11, 30)
+
+    # Happy case
+    assert tmp_work._add(start_time, end_time, "cat", "msg", force=False) == 90
+    entries = tmp_work.dao.get_entries(start_time.date())
+    assert len(entries) == 1
+    assert entries[0].category == "cat"
+    assert entries[0].message == "msg"
+
+    # Overlapping an existing entry
+    overlapping_start = start_time + dt.timedelta(minutes=30)
+    overlapping_end = end_time + dt.timedelta(minutes=30)
+    with pytest.raises(InvalidOperationWarning, match="overlaps"):
+        tmp_work._add(overlapping_start, overlapping_end, "", "", force=False)
+
+    # Touching an existing entry is allowed
+    tmp_work._add(end_time, end_time + dt.timedelta(minutes=15), "", "", force=False)
+    assert len(tmp_work.dao.get_entries(start_time.date())) == 2
+
+    # End before start
+    with pytest.raises(InvalidOperationWarning):
+        tmp_work._add(
+            dt.datetime(2025, 5, 1, 15),
+            dt.datetime(2025, 5, 1, 14),
+            "",
+            "",
+            force=False,
+        )
+
+    # Spanning midnight is allowed
+    assert (
+        tmp_work._add(
+            dt.datetime(2025, 5, 1, 23, 0),
+            dt.datetime(2025, 5, 2, 1, 0),
+            "",
+            "",
+            force=False,
+        )
+        == 120
+    )
+
+    # Forcing an overlap cuts the existing entry
+    existing_start = dt.datetime(2025, 5, 3, 10, 0)
+    tmp_work._add(
+        existing_start, existing_start.replace(hour=12), "old", "", force=False
+    )
+    forced_start = existing_start.replace(hour=11)
+    tmp_work._add(forced_start, existing_start.replace(hour=13), "new", "", force=True)
+    entries = tmp_work.dao.get_entries(existing_start.date())
+    assert [(e.start, e.end, e.category) for e in entries] == [
+        (existing_start, forced_start, "old"),
+        (forced_start, existing_start.replace(hour=13), "new"),
+    ]
 
 
 # TODO switch
@@ -231,25 +283,156 @@ def test_switch(tmp_work: Work):
     # TODO The "happy cases" are just _start and _stop. Could be verified with a mock.
 
 
-# TODO yet to implement
-@pytest.mark.xfail
-def test_ensure_valid_start_time(tmp_work: Work):
-    """Regression tests for ensure_valid_start_time()"""
-    raise NotImplementedError()
+@pytest.mark.parametrize(
+    "now, start_time",
+    [
+        ("2025-05-01 12:00", dt.datetime(2025, 5, 1, 12, 0)),
+        # May start as early as desired, as long as it's today
+        ("2025-05-01 12:00", dt.datetime(2025, 5, 1, 0, 0)),
+        # May start up to ten minutes in the future
+        ("2025-05-01 12:00", dt.datetime(2025, 5, 1, 12, 10)),
+        # Explicitly allowed to be on the following day
+        ("2025-05-01 23:55", dt.datetime(2025, 5, 2, 0, 0)),
+    ],
+)
+def test_ensure_valid_start_time_valid(
+    tmp_work: Work, now: str, start_time: dt.datetime
+):
+    """Regression tests for ensure_valid_start_time() with valid start times"""
+
+    with freeze_time(now):
+        tmp_work.ensure_valid_start_time(start_time)
 
 
-# TODO yet to implement
-@pytest.mark.xfail
+@pytest.mark.parametrize(
+    "now, start_time, error",
+    [
+        ("2025-05-01 12:00", dt.datetime(2025, 4, 30, 23, 59), "needs to be today"),
+        ("2025-05-01 12:00", dt.datetime(2025, 5, 1, 12, 11), "more than 10 minutes"),
+    ],
+)
+def test_ensure_valid_start_time_invalid(
+    tmp_work: Work, now: str, start_time: dt.datetime, error: str
+):
+    """Regression tests for ensure_valid_start_time() with invalid start times"""
+
+    with (
+        freeze_time(now),
+        pytest.raises(InvalidOperationWarning, match=error),
+    ):
+        tmp_work.ensure_valid_start_time(start_time)
+
+
+def test_ensure_valid_start_time_overlap(tmp_work: Work):
+    """Regression tests for ensure_valid_start_time() with existing entries"""
+
+    tmp_work.dao.add_protocol_entry(
+        start_time=dt.datetime(2025, 5, 1, 10, 0),
+        end_time=dt.datetime(2025, 5, 1, 11, 0),
+        category="",
+        message="",
+    )
+
+    with freeze_time("2025-05-01 12:00"):
+        with pytest.raises(InvalidOperationWarning, match="switch.*restart time"):
+            tmp_work.ensure_valid_start_time(
+                dt.datetime(2025, 5, 1, 10, 30),
+                action="switch",
+                time_desc="restart time",
+            )
+        # Starting when the entry ends is allowed
+        tmp_work.ensure_valid_start_time(dt.datetime(2025, 5, 1, 11, 0))
+
+
 def test_cancel(tmp_work: Work):
     """Regression tests for _cancel()"""
-    raise NotImplementedError()
+
+    # Nothing to cancel
+    with pytest.raises(InvalidOperationWarning, match="no run.*active"):
+        tmp_work._cancel()
+
+    start_time = dt.datetime(2025, 5, 1, 9, 0)
+    with freeze_time("2025-05-01 09:05"):
+        tmp_work._start(start_time)
+    tmp_work._cancel()
+    assert not tmp_work.dao.run_active()
+    assert not tmp_work.dao.get_entries(start_time.date())
 
 
-# TODO yet to implement
-@pytest.mark.xfail
 def test_resume(tmp_work: Work):
     """Regression tests for _resume()"""
-    raise NotImplementedError()
+
+    freeze_at: str = "2025-05-01 14:00"
+    first_start = dt.datetime(2025, 5, 1, 9, 0)
+    last_start = dt.datetime(2025, 5, 1, 12, 0)
+
+    # Nothing to resume
+    with freeze_time(freeze_at), pytest.raises(InvalidOperationWarning, match="no rec"):
+        tmp_work._resume()
+
+    tmp_work._add(first_start, first_start + dt.timedelta(hours=2), "", "", force=False)
+    tmp_work._add(last_start, last_start + dt.timedelta(hours=1), "", "", force=False)
+
+    # Happy case: Last record is removed, run restarted at its start
+    with freeze_time(freeze_at):
+        removed = tmp_work._resume()
+    assert removed.start == last_start
+    assert tmp_work.dao.get_start_time() == last_start
+    entries = tmp_work.dao.get_entries(first_start.date())
+    assert [e.start for e in entries] == [first_start]
+
+    # Can't resume with an active run...
+    tmp_work._stop(last_start + dt.timedelta(hours=1), "", "")
+    with freeze_time(freeze_at):
+        tmp_work._start(dt.datetime(2025, 5, 1, 13, 30))
+        with pytest.raises(InvalidOperationWarning, match="currently active"):
+            tmp_work._resume()
+        # ...unless forced
+        tmp_work._resume(force=True)
+    assert tmp_work.dao.get_start_time() == last_start
+
+
+def test_resume_restores_record_on_failure(
+    tmp_work: Work, monkeypatch: pytest.MonkeyPatch
+):
+    """_resume() must not lose the record if the run can't be restarted."""
+
+    start_time = dt.datetime(2025, 5, 1, 9, 0)
+    tmp_work._add(
+        start_time, start_time + dt.timedelta(hours=1), "cat", "msg", force=False
+    )
+
+    def failing_start(*_args, **_kwargs):
+        raise InvalidOperationWarning("start failed")
+
+    monkeypatch.setattr(tmp_work, "_start", failing_start)
+    with (
+        freeze_time("2025-05-01 10:00"),
+        pytest.raises(InvalidOperationWarning, match="start failed"),
+    ):
+        tmp_work._resume()
+
+    assert not tmp_work.dao.run_active()
+    entries = tmp_work.dao.get_entries(start_time.date())
+    assert len(entries) == 1
+    assert (entries[0].start, entries[0].category) == (start_time, "cat")
+
+
+def test_resume_skips_future_records(tmp_work: Work):
+    """_resume() ignores future (planned) records."""
+
+    stopped_start = dt.datetime(2025, 5, 1, 9, 0)
+    planned_start = dt.datetime(2025, 5, 1, 15, 0)
+    tmp_work._add(stopped_start, stopped_start.replace(hour=12), "", "", force=False)
+    tmp_work._add(planned_start, planned_start.replace(hour=16), "", "", force=False)
+
+    # The last stopped record is resumed instead of the planned one
+    with freeze_time("2025-05-01 12:05"):
+        removed = tmp_work._resume()
+    assert removed.start == stopped_start
+    assert tmp_work.dao.get_start_time() == stopped_start
+    entries = tmp_work.dao.get_entries(planned_start.date())
+    assert [e.start for e in entries] == [planned_start]
 
 
 def test_export_tng(
@@ -347,14 +530,14 @@ def test_filter_records():
         return dt.datetime(*args, **kwargs)
 
     records: list[Record] = [
-        Record(DT(2020, 3, 20, 12, 30), DT(2020, 3, 20, 14, 30), None, None),
-        Record(DT(2020, 3, 20, 15, 30), DT(2020, 3, 20, 16, 30), "cat", None),
-        Record(DT(2020, 3, 20, 16, 30), DT(2020, 3, 20, 17, 10), None, "msg"),
+        Record(DT(2020, 3, 20, 12, 30), DT(2020, 3, 20, 14, 30), "", ""),
+        Record(DT(2020, 3, 20, 15, 30), DT(2020, 3, 20, 16, 30), "cat", ""),
+        Record(DT(2020, 3, 20, 16, 30), DT(2020, 3, 20, 17, 10), "", "msg"),
         Record(DT(2021, 4, 12, 10, 12), DT(2021, 4, 12, 11, 12), "cat", "msg"),
         Record(DT(2021, 4, 12, 12, 10), DT(2021, 4, 12, 13, 10), "CaT", "msG"),
         Record(DT(2021, 4, 12, 15, 59), DT(2021, 4, 12, 16, 59), "CAT", "MSG"),
-        Record(DT(2022, 10, 1, 10, 11), DT(2022, 10, 1, 11, 10), None, "Msgeeee"),
-        Record(DT(2022, 10, 1, 14, 22), DT(2022, 10, 1, 15, 33), "Category", None),
+        Record(DT(2022, 10, 1, 10, 11), DT(2022, 10, 1, 11, 10), "", "Msgeeee"),
+        Record(DT(2022, 10, 1, 14, 22), DT(2022, 10, 1, 15, 33), "Category", ""),
         Record(DT(2022, 10, 1, 16, 44), DT(2022, 10, 1, 17, 55), "Öther", "mÄsg"),
         Record(DT(2023, 7, 11, 17, 30), DT(2023, 7, 11, 18, 15), "cat", "egory"),
         Record(DT(2023, 7, 11, 18, 15), DT(2023, 7, 11, 18, 45), "other", "other"),
@@ -568,27 +751,6 @@ def test_timedelta_str(tmp_work: Work):
     for minutes_input, expected_result in test_cases:
         actual_result = tmp_work._timedelta_str(minutes_input)
         assert actual_result == expected_result
-
-
-def test_timedelta_str_signed(tmp_work: Work):
-    """Regression tests for Work()._timedelta_str(minutes)"""
-
-    MINUS = "-"
-    PLUS = "+"
-    # input, expected result's BEGINNING
-    test_cases: list[tuple[float, tuple[str, str]]] = [
-        (-12.9, ("12 m", MINUS)),
-        (-0.9, ("0 m", MINUS)),
-        (0.0, ("0 m", PLUS)),
-        (19.0, ("19 m", PLUS)),
-        (3.2, ("3 m", PLUS)),
-    ]
-
-    for input_val, expected_res in test_cases:
-        actual_tds, actual_sig = tmp_work._timedelta_str_signed(minutes=input_val)
-        expected_tds, expected_sig = expected_res
-        assert expected_tds == actual_tds
-        assert expected_sig == actual_sig
 
 
 def test_dt_now_stripped(tmp_work: Work):

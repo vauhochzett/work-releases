@@ -12,14 +12,12 @@ from work.components.util import (
     PrinTable,
     adjacent_dates,
     contains_capital_letter,
-    continuous_periods,
     fnmatch_smartcase,
     get_period,
     is_continuous_period,
     minutes_difference,
     pluralize,
     temporary_copy,
-    verify_date_arguments,
 )
 
 
@@ -27,7 +25,7 @@ def test_contains_capital_letter():
     """Tests for util.contanis_capital_letter()"""
     for cap in string.ascii_uppercase + "ÄÖÜÂÓÙ":
         assert contains_capital_letter(cap)
-    for low in string.ascii_lowercase + "äöüâóù":
+    for low in string.ascii_lowercase + "äöüâóùß":
         assert not contains_capital_letter(low)
 
 
@@ -37,38 +35,12 @@ def test_fnmatch_strings():
     assert fnmatch_smartcase("de F gHi", "*f*hi")
     assert not fnmatch_smartcase("hij", "HIJ")
     assert not fnmatch_smartcase("kl M Nop", "*noP")
+    assert fnmatch_smartcase("Straße", "straße")
 
 
 # fmt: off
 
 
-def test_verify_date_arguments():
-    """Tests for util.verify_date_arguments()"""
-    for y, m, d in [
-        (2020, None, None),
-        (2000,   10, None),
-        (1900,    1,    1),
-    ]:
-        # Should not raise
-        verify_date_arguments(year=y, month=m, day=d)
-
-    for u, v, w in [
-        # Valid values, invalid combination
-        (2000, None,   12),
-        (None,    1,   25),
-        (None,   10, None),
-        (None, None,   10),
-        # Invalid values, valid combination
-        (  -2, None, None),
-        (2000,  300, None),
-        (10000,  12,    1),
-        (1900,   10,   32),
-        # Invalid both
-        ( -50, None,    1),
-        (None,   13, None),
-    ]:
-        with pytest.raises(ValueError):
-            verify_date_arguments(year=u, month=v, day=w)
 
 def test_minutes_difference():
     """Tests for util.minutes_difference()"""
@@ -159,49 +131,6 @@ def test_is_continuous_period():
 
     for inter_period in interrupted_periods:
         assert not is_continuous_period(inter_period)
-
-
-def test_continous_periods():
-    """Tests for util.continuous_periods()"""
-
-    inputs_and_expecteds: list[tuple[list[dt.date], list[list[dt.date]]]] = [
-        ([], [[]]),  # empty list
-        ([date_1 := dt.date(2001, 5, 30)], [[date_1]]),  # single-element list
-        (  # Base case: a single, continuous period
-            dates_2 := [
-                dt.date(2020, 10, 12),
-                dt.date(2020, 10, 13),
-                dt.date(2020, 10, 14),
-            ],
-            [dates_2],
-        ),
-        (  # Input list should not be sorted, meaning we expect two periods here.
-            (dates_3_1 := [dt.date(2020, 12, 14)])
-            + (
-                dates_3_2 := [
-                    dt.date(2020, 12, 12),
-                    dt.date(2020, 12, 13),
-                ]
-            ),
-            [dates_3_1, dates_3_2],
-        ),
-        (  # Three single-date periods (a.k.a. no continuous period)
-            dates_4 := [
-                dt.date(2023, 1, 15),
-                dt.date(2023, 2, 15),
-                dt.date(2023, 3, 15),
-            ],
-            [[d] for d in dates_4],
-        ),
-        (
-            (dates_5_1 := [dt.date(2022, 7, 16), dt.date(2022, 7, 17)])
-            + (dates_5_2 := [dt.date(2022, 7, 19)]),
-            [dates_5_1, dates_5_2],
-        ),
-    ]
-
-    for given, expected in inputs_and_expecteds:
-        assert continuous_periods(given) == expected
 
 
 def test_pluralize():

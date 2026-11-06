@@ -1,13 +1,15 @@
 """The DAO for the work module."""
 
+import dataclasses
 import datetime as dt
 import json
 import pathlib
 import sys
 import textwrap
+from itertools import groupby
 from types import SimpleNamespace
 
-from work.components import dt_format, migrate
+from work.components import dt_format, migrate, util
 from work.components.consts import (
     DATETIME_FORMAT,
     INFO_FILE_NAME,
@@ -21,7 +23,6 @@ from work.components.container import (
     Protocol,
     ProtocolDay,
     ProtocolMeta,
-    ProtocolRange,
     Record,
 )
 from work.components.timestamps import Timestamp
@@ -80,13 +81,7 @@ class WorkDao:
             if last.end < relative_bound or last.end >= midnight:
                 continue
 
-            last = pday.entries[-1]
-            edited = Record(
-                last.start,
-                midnight,
-                category=last.category,
-                message=last.message,
-            )
+            edited = dataclasses.replace(last, end=midnight)
             pday.replace(last, edited)
             print(
                 f"✔ Edited {pday.date.strftime(dt_format.DATE_FORMAT)}: "
@@ -187,66 +182,41 @@ class WorkDao:
     def has_entry(
         self, start_time: dt.datetime, end_time: dt.datetime | None = None
     ) -> bool:
-        """Check whether an existing entry overlaps the given time."""
+        """Check whether an existing entry overlaps the given time.
+
+        Raises `ValueError` if the start date lies after the end date."""
 
         # Minimum run length: 1 minute
         end_time = end_time or start_time + dt.timedelta(minutes=1)
 
-        start_date: dt.date = start_time.date()
-        end_date: dt.date = end_time.date()
+        # Get days and raise ValueError if the start date lies after the end date.
+        # We can "forget" that 0:00 also belongs to the previous day (as 24:00),
+        # as records from that day end at midnight and can't overlap those today.
+        days: list[dt.date] = util.get_period(start_time.date(), end_time.date())
 
-        # This comparison works even with our looser definition of "same date".
-        if start_date > end_date:
-            raise ValueError("Start date lies after end date!")
-
-        # We can "forget" the 0:00 case, as the start time only affects upcoming days.
-        current_date: dt.date = start_date
-        protocol_days: list[ProtocolDay] = []
-        # Add all days covered by start and end time.
-        while current_date <= end_date:
-            protocol_days.append(self._open_protocol_date(current_date))
-            current_date += dt.timedelta(days=1)
-
-        # There may not be any entry on any day overlapping any part of the given slot
-        for protocol_day in protocol_days:
-            for record in protocol_day.entries:
-                # "Touching" of entries (so start_time == existing_end or
-                # end_time == existing_start) is allowed
-                if record.overlaps(SimpleNamespace(start=start_time, end=end_time)):
-                    return True
-
-        return False
+        # "Touching" of entries (so start_time == existing_end or
+        # end_time == existing_start) is allowed
+        slot = SimpleNamespace(start=start_time, end=end_time)
+        return any(
+            record.overlaps(slot)
+            for day in days
+            for record in self._open_protocol_date(day).entries
+        )
 
     def get_entries(
         self,
         date: dt.date | None = None,
-        date_range: tuple[dt.date, dt.date] | None = None,
     ) -> list[Record]:
         """
         Load stored entries (excluding a possible active run).
         Entries are sorted and overlap-free.
 
-        You may optionally define either one of the optional parameters (but not both):
-
-        : date :  Load a date.
-
-        : range : Load a range.
+        : date :  Load only the given date.
         """
 
-        entries_container: ProtocolMeta | None = None
-
-        # Nothing specified: Load all
-        if date is None and date_range is None:
-            entries_container = self._protocol
-        # Date specified
-        elif date is not None:
+        entries_container: ProtocolMeta = self._protocol
+        if date is not None:
             entries_container = self._open_protocol_date(date=date)
-        # Range specified
-        elif date_range is not None:
-            entries_container = self._open_protocol_range(*date_range)
-        # Both specified: Invalid arguments
-        else:
-            raise ValueError("May either specifiy a date or a range, not both.")
 
         return list(entries_container.entries)
 
@@ -280,14 +250,12 @@ class WorkDao:
         # If the info file is missing, something has gone wrong.
         if not protocol_info_exists:
             print(
-                "\n".join(
-                    textwrap.wrap(
-                        "Warning: Work info file not found! If you moved to a new "
-                        "computer, this is expected. Otherwise, you may want to "
-                        'verify your log with "work verify". Recreating...',
-                        initial_indent="  ",
-                        subsequent_indent="  ",
-                    )
+                textwrap.fill(
+                    "Warning: Work info file not found! If you moved to a new "
+                    "computer, this is expected. Otherwise, you may want to "
+                    'verify your log with "work verify". Recreating...',
+                    initial_indent="  ",
+                    subsequent_indent="  ",
                 ),
                 file=sys.stderr,
             )
@@ -306,14 +274,10 @@ class WorkDao:
 
     def verify_protocol(self) -> None:
         """Try to load all entries to check if there are errors."""
-        current_year: int = -1
-        for entry in self._protocol.entries:
-            if entry.date.year != current_year:
-                if current_year != -1:
-                    print("✓")
-                current_year = entry.date.year
-                print(f"{current_year}... ", end="", flush=True)
-        print("✓")
+        for year, entries in groupby(self._protocol.entries, key=lambda e: e.date.year):
+            print(f"{year}... ", end="", flush=True)
+            list(entries)
+            print("✓")
 
     def update_info_file(self) -> None:
         """Update the info file with the current time."""
@@ -325,14 +289,6 @@ class WorkDao:
         """Load protocol for the given date (lazily)."""
         return ProtocolDay(
             date=date,
-            root_directory=self.records_directory,
-        )
-
-    def _open_protocol_range(self, r_start: dt.date, r_end: dt.date) -> ProtocolMeta:
-        """Load protocol for the given range (lazily)."""
-        return ProtocolRange(
-            first=r_start,
-            last=r_end,
             root_directory=self.records_directory,
         )
 
@@ -372,8 +328,8 @@ class WorkDao:
         def load(self) -> None:
             """Load and store info file contents."""
 
-            with self.file.open(mode="r", encoding="utf-8") as info_file:
-                info_file_content = json.load(info_file)
+            info_file_text: str = self.file.read_text(encoding="utf-8")
+            info_file_content = json.loads(info_file_text)
 
             self.program_version = info_file_content["program version"]
             self.records_version = info_file_content["records format version"]
@@ -397,8 +353,10 @@ class WorkDao:
                 "last update": dt.datetime.now().strftime(DATETIME_FORMAT),
             }
 
-            with self.file.open(mode="w", encoding="utf-8", newline="\n") as info_file:
-                json.dump(info_file_content, info_file, indent="\t", ensure_ascii=False)
+            info_file_text: str = json.dumps(
+                info_file_content, indent="\t", ensure_ascii=False
+            )
+            self.file.write_text(info_file_text, encoding="utf-8", newline="\n")
 
     class RunFileDao:
         """DAO for the run file, useful for caching."""
@@ -421,22 +379,22 @@ class WorkDao:
             self.cache = None
 
         def write(self, start_time: dt.datetime) -> None:
-            """Wrapper for file.open() and handler.write()"""
-            with self.file.open(mode="w", encoding="utf-8", newline="\n") as run_file_h:
-                run_file_h.write(start_time.strftime(DATETIME_FORMAT))
+            """Wrapper for file.write_text()"""
+            self.file.write_text(
+                start_time.strftime(DATETIME_FORMAT), encoding="utf-8", newline="\n"
+            )
             self.cache = start_time
 
         def read(self) -> dt.datetime:
             """
-            Wrapper for file.open(), handler.read(), and strptime(content).
+            Wrapper for file.read_text() and strptime(content).
 
             Utilizes cached file content if available.
             """
             if self.cache is not None:
                 return self.cache
 
-            with self.file.open(mode="r", encoding="utf-8") as run_file_h:
-                content: str = run_file_h.read()
+            content: str = self.file.read_text(encoding="utf-8")
 
             try:
                 self.cache = dt.datetime.strptime(content.strip(), DATETIME_FORMAT)

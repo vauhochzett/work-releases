@@ -19,12 +19,12 @@ class Flags:
         if not self._file.exists():
             return
 
-        with self._file.open(mode="r", encoding="utf-8") as flag_file:
-            try:
-                self._flags = json.load(flag_file)
-            except json.JSONDecodeError:
-                self._file.unlink()
-                return
+        flags_text: str = self._file.read_text(encoding="utf-8")
+        try:
+            self._flags = json.loads(flags_text)
+        except json.JSONDecodeError:
+            self._file.unlink()
+            return
 
     def is_set(self, key: str) -> bool:
         """Return if given flag is set."""
@@ -42,5 +42,5 @@ class Flags:
         # Ensure that the state directory exists before writing
         self._file.parent.mkdir(parents=True, exist_ok=True)
 
-        with self._file.open(mode="w", encoding="utf-8", newline="\n") as flag_file:
-            json.dump(self._flags, flag_file, indent="\t", ensure_ascii=False)
+        flags_text: str = json.dumps(self._flags, indent="\t", ensure_ascii=False)
+        self._file.write_text(flags_text, encoding="utf-8", newline="\n")

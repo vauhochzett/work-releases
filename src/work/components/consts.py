@@ -1,5 +1,6 @@
 """Shared constants"""
 
+import datetime as dt
 import os
 from importlib.metadata import version
 from pathlib import Path
@@ -24,7 +25,7 @@ RECESS_FILE_EXTENSION = "wvac"
 
 def _resolve_xdg_path(env_var: str, default: Path) -> Path:
     """Get path at `env_var` or default, and expand user and variables."""
-    path_or_default: Path = Path(os.environ.get(env_var, default))
+    path_or_default: Path = Path(os.environ.get(env_var) or default)
     return Path(os.path.expandvars(path_or_default)).expanduser()
 
 
@@ -42,13 +43,11 @@ env_prefix: str = "WORK_"
 ENV_DEBUG: str = f"{env_prefix}DEBUG"
 ENV_NO_SET_FLAGS: str = f"{env_prefix}DONT_SET_FLAGS"
 
-# Formats
+# Storage formats
 DATE_FORMAT = "%Y-%m-%d"
-TIME_FORMAT = "%H:%M"
 DATETIME_FORMAT = "%Y-%m-%d %H:%M"
 
 # Patterns
-TIME_PATTERN = r"\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}"
 YEAR_DIR_PATTERN = r"\d{4}"
 MONTH_DIR_PATTERN = r"(0[1-9]|1[0-2])"
 DAY_PATTERN = r"([0-2][0-9]|3[0-1])"
@@ -65,4 +64,5 @@ WEEKDAYS: list[str] = [
     "Sunday",
 ]
 ALLOWED_WORK_HOURS: tuple[float, float] = (0.0, 24.0)
+MAX_START_IN_FUTURE: dt.timedelta = dt.timedelta(minutes=10)
 TNG_VACATION_CATEGORY: str = "urlaub"

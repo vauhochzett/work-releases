@@ -50,23 +50,19 @@ def _associated_dates(given: dt.date) -> set[dt.date]:
     return {given.date() - dt.timedelta(days=1), given.date()}
 
 
-@dataclass(init=False, order=True)
+@dataclass(order=True)
 class Timestamp:
     hour: int
     minute: int
 
-    def __init__(self, hour: int, minute: int):
-        if hour not in range(30):
+    def __post_init__(self) -> None:
+        if self.hour not in range(30):
             raise ValueError("hour must be in 0..29")
         # Check minute for validity by constructing a temporary dt.time object
-        dt.time(0, minute)
-        self.hour = hour
-        self.minute = minute
+        dt.time(0, self.minute)
 
     def combined(self, date: dt.date) -> dt.datetime:
         """Combine the given date with this timestamp's hour and minute.
         Note: If the hour is > 24, the date will be incremented to match."""
-        offset: int = self.hour // 24
-        hour: int = self.hour % 24
-        time: dt.time = dt.time(hour, self.minute)
-        return dt.datetime.combine(date, time) + dt.timedelta(days=offset)
+        midnight: dt.datetime = dt.datetime.combine(date, dt.time())
+        return midnight + dt.timedelta(hours=self.hour, minutes=self.minute)

@@ -49,6 +49,7 @@ def test_substitute_macros():
         "day": "list --include-active --with-breaks",
         "vby": "view balance -1",
         "addy": "add 10 12:00 --force",
+        "standup": 'add  -m "Daily standup"',
     }
 
     # no match
@@ -77,6 +78,7 @@ def test_substitute_macros():
             (["--debug", "-v", "ls"], ["--debug", "-v", "list"]),  # flags before
             (["day"], ["list", "--include-active", "--with-breaks"]),  # complex case 1
             (["addy"], ["add", "10", "12:00", "--force"]),  # complex case 2
+            (["standup"], ["add", "-m", "Daily standup"]),  # quotes, extra spaces
             (  # complex case + arguments + flags (before and after)
                 ["-d", "--yes", "addy", "oh", "--Fc", "type"],
                 ["-d", "--yes", "add", "10", "12:00", "--force", "oh", "--Fc", "type"],
@@ -97,12 +99,14 @@ def test_substitute_macros_no_subsitution():
 
     Examples that contain a valid macro that should not be substituted."""
     macros_mapping: dict[str, str] = {"vby": ""}
+    Arguments.inject_aliases({"add": ["a"]})
 
     no_substitution_argvs: list[list[str]] = [
         assemble_argv(other_argv)
         for other_argv in [
             ["list", "vby"],
             ["--debug", "add", "vby"],
+            ["a", "-m", "vby"],  # also detect aliases
             ["list", "--include-active", "vby"],
             ["--debug", "view", "--without", "vby", "--with"],
         ]

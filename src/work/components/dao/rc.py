@@ -1,6 +1,7 @@
 """The DAO for the runtime configuration file."""
 
 import json
+import shlex
 import sys
 from collections import ChainMap
 from collections.abc import Callable, Iterable, Mapping, MutableMapping
@@ -18,9 +19,6 @@ from work.components.consts import RC_FILE
 # In work.py:
 # - Add actual functionality related to the configuration
 # - (optional) Add see target to see()
-
-
-TIME_FORMAT = "%H:%M"
 
 
 class RCError(OSError):
@@ -66,8 +64,7 @@ class RC:
 
         if not RC_FILE.exists():
             RC_FILE.parent.mkdir(parents=True, exist_ok=True)
-            with RC_FILE.open("w", encoding="utf-8", newline="\n") as rc_file:
-                rc_file.write(RC.default_rc_content())
+            RC_FILE.write_text(RC.default_rc_content(), encoding="utf-8", newline="\n")
             print(
                 f"Configuration file with default values created at {RC_FILE}\n"
                 '  Check and edit the file with "$EDITOR (work config --path)".\n',
@@ -75,14 +72,14 @@ class RC:
             )
 
         user_config: dict
-        with RC_FILE.open("r", encoding="utf-8") as rc_file:
-            try:
-                user_config = json.load(rc_file)
-            except json.JSONDecodeError as json_err:
-                raise RCError(
-                    f"Invalid JSON encountered around line {json_err.lineno} – did you "
-                    "forget quotes or add an (invalid) trailing comma to a list?"
-                ) from json_err
+        rc_file_text: str = RC_FILE.read_text(encoding="utf-8")
+        try:
+            user_config = json.loads(rc_file_text)
+        except json.JSONDecodeError as json_err:
+            raise RCError(
+                f"Invalid JSON encountered around line {json_err.lineno} – did you "
+                "forget quotes or add an (invalid) trailing comma to a list?"
+            ) from json_err
 
         RC._ensure_config_correctness(user_config)
         try:
@@ -217,7 +214,7 @@ class RC:
             if key not in MODES:
                 raise RCError(
                     f'Key "{key}" is not a valid command name. '
-                    f"Must be one of: {MODES.keys()}"
+                    f"Must be one of: {', '.join(MODES)}"
                 )
 
         for value in aliases.values():
@@ -228,7 +225,7 @@ class RC:
     def _verify_macros(macros) -> None:
         """Verify the value for macros. Raises RCError if invalid."""
 
-        # Should be a mapping of commands to list of aliases: { "status": ["s"], "edit": [] }
+        # Should be a mapping of macros to replacements: { "day": "list --include-active" }
         if not isinstance(macros, Mapping):
             raise RCError(f'"{RC.macros_k}" expects a mapping.')
 
@@ -244,20 +241,17 @@ class RC:
             if not isinstance(value, str):
                 raise RCError(f"Expected a string; got: {value}")
 
-            if "  " in value:
-                raise RCError(f'Macro "{key}" contains extra spaces: "{value}"')
+            try:
+                shlex.split(value)
+            except ValueError as val_err:
+                raise RCError(f'Macro "{key}" can\'t be split: {val_err}') from val_err
 
     @staticmethod
     def _verify_rounding_precision(rounding_precision) -> None:
         """Verify the value for rounding_precision. Raises RCError if invalid."""
 
         # Should be an integer in [1, 60]
-        try:
-            rounding_precision = int(rounding_precision)
-        except ValueError as val_err:
-            raise RCError(
-                f"Expected an integer; got: {rounding_precision}"
-            ) from val_err
-
         if rounding_precision not in range(1, 61):
-            raise RCError(f"Expected a value between 1–60; got: {rounding_precision}")
+            raise RCError(
+                f"Expected an integer between 1–60; got: {rounding_precision!r}"
+            )

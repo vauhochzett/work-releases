@@ -2,7 +2,6 @@
 
 import datetime as dt
 import itertools
-import os.path
 import pathlib
 from typing import cast
 
@@ -13,7 +12,6 @@ from work.components import container
 from work.components.container import (
     OverlapError,
     ProtocolDay,
-    ProtocolMeta,
     Record,
     Records,
     ShadowProtocolDay,
@@ -406,6 +404,23 @@ def test_records_append():
         records.append(_mk_rec(2025, 9, 22, 1, 30, 1, 45, message="hello"))
 
 
+def test_records_init():
+    """Regression tests for Records(entries)"""
+
+    entries = [
+        _mk_rec(2030, 1, 2, 12, 0, 12, 30),
+        _mk_rec(2030, 1, 2, 12, 30, 13, 0, category="wrong"),
+    ]
+    assert list(Records(entries)) == entries
+    assert list(Records()) == []
+
+    # Validates like append()
+    with pytest.raises(SortError):
+        Records(reversed(entries))
+    with pytest.raises(OverlapError):
+        Records([entries[0], _mk_rec(2030, 1, 2, 12, 15, 12, 45)])
+
+
 def test_records_to_list():
     """Regression tests for Records().to_list()"""
 
@@ -422,48 +437,6 @@ def test_records_to_list():
         records.append(new)
 
     assert records.to_list() == entries
-
-
-## ProtocolMeta ##
-
-
-def test_relative_path():
-    """Regression tests for ProtocolMeta.relative_path()"""
-
-    # relative_path(year:int = None, month:int = None, day:int = None)
-
-    test_cases: list[tuple[int | None, int | None, int | None, str]] = [
-        # Some corner cases
-        (2000, 1, 1, os.path.join("2000", "01", "01.wprot")),
-        (2020, 2, 29, os.path.join("2020", "02", "29.wprot")),
-        (2100, 12, 31, os.path.join("2100", "12", "31.wprot")),
-        # Full paths (normal)
-        (2019, 3, 9, os.path.join("2019", "03", "09.wprot")),
-        (2019, 10, 15, os.path.join("2019", "10", "15.wprot")),
-        # Year + month: Directory, so it ends in a slash
-        (1999, 4, None, os.path.join("1999", "04/")),
-        (2018, 10, None, os.path.join("2018", "10/")),
-        # Year: Directory, so it ends in a slash
-        (1900, None, None, os.path.join("1900/")),
-        (2099, None, None, os.path.join("2099/")),
-    ]
-
-    for y, m, d, expected_result in test_cases:
-        actual_result = ProtocolMeta.relative_path(year=y, month=m, day=d)
-        assert expected_result == actual_result
-
-    # We always need all higher-order values; for month, we need year; for day, we need month and year.
-    # Accordingly, these cases should all raise a ValueError.
-    throwing_test_cases: list[tuple[int | None, int | None, int | None]] = [
-        (None, 1, None),
-        (None, None, 1),
-        (None, 12, 1),
-        (2020, None, 25),
-    ]
-
-    for y, m, d in throwing_test_cases:
-        with pytest.raises(ValueError):
-            ProtocolMeta.relative_path(year=y, month=m, day=d)
 
 
 ## ShadowProtocolDay ##

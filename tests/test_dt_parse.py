@@ -91,7 +91,7 @@ def test_resolve_month_argument():
     testee = dtp.resolve_month_argument
 
     with freeze_time("2025-09-22 21:17:20"):
-        assert_monthyear(testee(-1), 2025, 9)
+        assert_monthyear(testee("current"), 2025, 9)
         assert_monthyear(testee("1"), 2025, 1)
         assert_monthyear(testee("05"), 2025, 5)
         assert_monthyear(testee("9/12"), 2012, 9)

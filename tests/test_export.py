@@ -1,5 +1,6 @@
 """Unit tests for container.py"""
 
+import dataclasses
 import datetime as dt
 import pathlib
 from io import StringIO
@@ -444,8 +445,8 @@ def test_merge_entries():
 
     # Corner cases – changes
 
-    mingle.message = "different"
-    merged.message = "m; different"
+    mingle = dataclasses.replace(mingle, message="different")
+    merged = dataclasses.replace(merged, message="m; different")
     assert testee([single, mingle], strategy="squash") == [merged]
     assert testee([single, mingle], strategy="reduce") == [single, mingle]
 
@@ -480,7 +481,7 @@ def test_merge_entries():
     # Non-functional condition: Should not modify the passed-in list or its elements
 
     first, second = Record(ts_1, ts_2, c, "1"), Record(ts_1, ts_2, c, "2")
-    first_copy, second_copy = Record.from_other(first), Record.from_other(second)
+    first_copy, second_copy = dataclasses.replace(first), dataclasses.replace(second)
     mergeable = [first, second]
     testee(mergeable, strategy="squash")
     assert mergeable == [first_copy, second_copy]

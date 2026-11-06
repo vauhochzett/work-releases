@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Literal
 
-from work.components import consts, dt_format, util
+from work.components import consts, dt_format
 from work.components.container import Record, sort_and_merge
 from work.components.dao.recess import RecessDao, Vacation
 
@@ -169,10 +169,6 @@ class PreMergedRecord:
         """Join the set of messages into one."""
         return TngPreprocessor.MESSAGE_SEPARATOR.join(self.messages)
 
-    def get_minutes(self):
-        """Return the length in minutes."""
-        return util.minutes_difference(self.start, self.end)
-
     def create(self) -> Record:
         """Combine into a joined Record."""
         return Record(
@@ -210,35 +206,18 @@ class TngPreprocessor:
 
         :param merge: The strategy to follow.
             "squash" merges all touching entries.
-            "reduce" only merges duplicate, empty, or short entries.
+            "reduce" only merges entries with empty or duplicate messages.
         """
 
         if not entries or strategy is None:
             return entries
 
-        # Create a copy, as we do in-place edits
-        entries = [Record.from_other(entry) for entry in entries]
-        # Add non-mergeable entry at the end to simplify loop
-        entries.append(
-            Record(
-                entries[-1].end + dt.timedelta(minutes=1),
-                entries[-1].end + dt.timedelta(minutes=2),
-                "__non_mergeable__",
-                "",
-            )
-        )
-
-        merged_entries: list[Record] = []
-
-        def reset(index: int) -> PreMergedRecord:
-            first: Record = entries[index]
-            pre_merged = PreMergedRecord(first.start, first.end, first.category, [])
-            if msg := entries[index].message:
-                pre_merged.messages.append(msg)
-            return pre_merged
+        def start_group(first: Record) -> PreMergedRecord:
+            messages: list[str] = [first.message] if first.message else []
+            return PreMergedRecord(first.start, first.end, first.category, messages)
 
         def are_mergeable(base: PreMergedRecord, new: Record) -> bool:
-            if base.category != new.category:
+            if base.end != new.start or base.category != new.category:
                 return False
 
             def reducable(given: Record | PreMergedRecord) -> bool:
@@ -256,47 +235,35 @@ class TngPreprocessor:
                         or reducable(base)  # Only compute if necessary
                     )
 
-        pre_merged: PreMergedRecord = reset(0)
-
-        for i in range(1, len(entries)):
-            next_record: Record = entries[i]
-            mergeable: bool = are_mergeable(pre_merged, next_record)
-            mergeable &= pre_merged.end == next_record.start
-
-            # End of message-mergeable entries – also occurs on sentinel element at end
-            if not mergeable:
+        merged_entries: list[Record] = []
+        pre_merged: PreMergedRecord = start_group(entries[0])
+        for next_record in entries[1:]:
+            if are_mergeable(pre_merged, next_record):
+                pre_merged.add(next_record)
+            else:
                 merged_entries.append(pre_merged.create())
-                pre_merged = reset(i)
-                continue
-
-            pre_merged.add(next_record)
-
-        assert entries[-1].category == "__non_mergeable__"
+                pre_merged = start_group(next_record)
+        # Add last group (still open)
+        merged_entries.append(pre_merged.create())
 
         return merged_entries
 
     @classmethod
-    def process_message(cls, message: str):
+    def process_message(cls, message: str) -> str:
         """Truncate to maximum length and remove non-ASCII characters."""
 
         truncated: str = message
         if len(message) > cls.MAXIMUM_MESSAGE_LENGTH:
             truncated = message[: cls.MAXIMUM_MESSAGE_LENGTH - 3] + "..."
 
-        result = []
-        for char in truncated:
-            char_ord = ord(char)
-            # Allow ASCII characters + umlauts
-            if char_ord < 127 or char_ord in [ord(umlaut) for umlaut in "äöüÄÖÜß"]:
-                result.append(char)
-                continue
+        return "".join(cls._process_char(char) for char in truncated)
 
-            # Replace em dash
-            if char == "–":
-                result.append("-")
-                continue
-
-            # Replace unknown characters
-            result.append("_")
-
-        return "".join(result)
+    @staticmethod
+    def _process_char(char: str) -> str:
+        """Keep ASCII characters and umlauts, replace any other character."""
+        if ord(char) < 127 or char in "äöüÄÖÜß":
+            return char
+        elif char == "–":  # en dash
+            return "-"
+        else:
+            return "_"

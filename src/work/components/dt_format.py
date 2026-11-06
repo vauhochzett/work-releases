@@ -2,7 +2,7 @@
 
 import datetime as dt
 
-# Formats
+# Display formats
 TIME_FORMAT = "%H:%M"
 DATE_FORMAT = "%d.%m.%Y"
 DATE_FORMAT_FULL = "%A, " + DATE_FORMAT
@@ -10,12 +10,10 @@ DATE_FORMAT_FULL = "%A, " + DATE_FORMAT
 
 def readable_d(date: dt.date) -> str:
     """Convert the given datetime.date to a human readable string with the day."""
-    if date == dt.date.today():
-        return "today"
-    elif date == (dt.date.today() + dt.timedelta(days=1)):
-        return "tomorrow"
-    elif date == (dt.date.today() - dt.timedelta(days=1)):
-        return "yesterday"
+    relative_days: dict[int, str] = {-1: "yesterday", 0: "today", 1: "tomorrow"}
+    days_from_today: int = (date - dt.date.today()).days
+    if days_from_today in relative_days:
+        return relative_days[days_from_today]
     else:
         return "on " + date.strftime(DATE_FORMAT_FULL)
 

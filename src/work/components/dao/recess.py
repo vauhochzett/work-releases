@@ -9,7 +9,11 @@ from itertools import chain
 from pathlib import Path
 from typing import Literal, TypeGuard, cast, get_args
 
-from work.components.consts import RECESS_DIRECTORY_NAME, RECESS_FILE_EXTENSION
+from work.components.consts import (
+    DATE_FORMAT,
+    RECESS_DIRECTORY_NAME,
+    RECESS_FILE_EXTENSION,
+)
 
 # Each recess file is a JSON dictionary with three elements:
 # holidays          = {}  --  a dictionary of holidays (value: factor)
@@ -39,7 +43,6 @@ from work.components.consts import RECESS_DIRECTORY_NAME, RECESS_FILE_EXTENSION
 # 1.) Prevent duplicates (or handle smartly)
 # 2.) Rename directory?
 
-DATE_FORMAT: str = "%Y-%m-%d"
 Factor = Literal["1", "0,5"]
 FACTORS: tuple[Factor, ...] = get_args(Factor)
 
@@ -54,9 +57,6 @@ class Recess:
     """A generic recess day."""
 
     date: dt.date
-
-    def __init__(self, date: dt.date):
-        self.date = date
 
     def __str__(self) -> str:
         return self.date.strftime(DATE_FORMAT)
@@ -100,11 +100,7 @@ class Vacation(Factorized, Recess):
 class ReducedHourDay(Recess):
     """A reduced day, denoting a day where less hours need to be worked."""
 
-    hours: float = 0
-
-    def __init__(self, date: dt.date, hours: float):
-        super().__init__(date=date)
-        self.hours = hours
+    hours: float
 
 
 class ExistsError(Exception):
@@ -143,11 +139,12 @@ class RecessFile:
         if not self.file.exists():
             return
 
-        with self.file.open(mode="r", encoding="utf-8") as v_file:
-            try:
-                vf_json = json.load(v_file)
-            except Exception as exc:
-                raise OSError(f"Invalid free days file {self.file}: {exc}") from exc
+        try:
+            recess_file_text: str = self.file.read_text(encoding="utf-8")
+            vf_json = json.loads(recess_file_text)
+        # ValueError covers decoding and JSON errors
+        except (OSError, ValueError) as exc:
+            raise OSError(f"Invalid free days file {self.file}: {exc}") from exc
 
         # We intentionally do not check for an erroneous file here,
         # as this should not be edited by the user.
@@ -197,15 +194,16 @@ class RecessFile:
         <MIGRATE-free-days> To be removed in v1.4:
         Temporarily also accepts the old recess format (a list of days).
         """
-        try:
-            parsed = list(stored.items())  # type: ignore[union-attr]
-        except AttributeError:
-            parsed = [(d, "1") for d in stored]
-        assert all(is_factor(f) for (_, f) in parsed)
-        return [
-            (dt.datetime.strptime(d, DATE_FORMAT).date(), cast(Factor, f))
-            for (d, f) in parsed
-        ]
+        pairs: Iterable[tuple[str, str]]
+        if isinstance(stored, dict):
+            pairs = stored.items()
+        else:
+            pairs = ((day, "1") for day in stored)
+        result: list[tuple[dt.date, Factor]] = []
+        for day, factor in pairs:
+            assert is_factor(factor)
+            result.append((dt.datetime.strptime(day, DATE_FORMAT).date(), factor))
+        return result
 
     @property
     def recess(self) -> Iterable[Recess]:
@@ -264,8 +262,8 @@ class RecessFile:
             RecessFile.vacations_k: {str(v): v.factor for v in sorted(self.vacations)},
         }
 
-        with self.file.open(mode="w", encoding="utf-8", newline="\n") as v_file:
-            json.dump(out_dict, v_file, indent="\t", ensure_ascii=False)
+        recess_file_text: str = json.dumps(out_dict, indent="\t", ensure_ascii=False)
+        self.file.write_text(recess_file_text, encoding="utf-8", newline="\n")
 
 
 class RecessDao:
@@ -296,12 +294,7 @@ class RecessDao:
 
     def has_days(self, year: int) -> bool:
         """Return if the given year has any recess days."""
-        r_file: RecessFile = self._get(year=year)
-        return (
-            len(r_file.holidays) > 0
-            or len(r_file.reduced_hour_days) > 0
-            or len(r_file.vacations) > 0
-        )
+        return any(self._get(year=year).recess)
 
     def add(self, recesses: Sequence[Recess]) -> None:
         """Add the given recess days. Raises if any of them overlaps a stored one."""

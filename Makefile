@@ -1,15 +1,13 @@
 .PHONY: work build run test
 
 work:
-	uv build
+	uv build --clear
 
 build:
-	uv build
+	uv build --clear
 
 run:
-	set -x PYTHONDEVMODE 1
-	uv run work
+	PYTHONDEVMODE=1 uv run work
 
 test:
-	set -x PYTHONDEVMODE 1
-	uv run pytest
+	PYTHONDEVMODE=1 uv run pytest

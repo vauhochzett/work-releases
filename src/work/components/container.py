@@ -2,8 +2,8 @@
 
 import atexit
 import csv
+import dataclasses
 import datetime as dt
-import os
 import pathlib
 import re
 import shutil
@@ -11,6 +11,7 @@ import sys
 import tempfile
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
+from dataclasses import dataclass
 
 import work.components.timestamps as ts
 from work.components import dt_format, util
@@ -19,56 +20,35 @@ from work.components.consts import (
     DAY_FILE_PATTERN,
     MONTH_DIR_PATTERN,
     PROTOCOL_FILE_EXTENSION,
-    TIME_FORMAT,
     YEAR_DIR_PATTERN,
 )
+from work.components.dt_format import TIME_FORMAT
 
 ### Record container classes ###
 
 
+@dataclass(frozen=True)
 class Record:
     """A protocol record. Invariant: start <= end"""
 
-    def __init__(
-        self,
-        start: dt.datetime,
-        end: dt.datetime,
-        category: str | None = None,
-        message: str | None = None,
-    ):
-        if start > end:
+    start: dt.datetime
+    end: dt.datetime
+    category: str = ""
+    message: str = ""
+
+    def __post_init__(self) -> None:
+        if self.start > self.end:
             raise ValueError("Record start has to lie before its end!")
-        if not ts.date_equals(start, end):
+        if not ts.date_equals(self.start, self.end):
             raise ValueError("Record start date has to equal its end date!")
-        self._start = start
-        self._end = end
-        self._category = category.strip() if category else ""
-        self._message = message.strip() if message else ""
-
-    @property
-    def start(self) -> dt.datetime:
-        return self._start
-
-    @property
-    def end(self) -> dt.datetime:
-        return self._end
+        # Frozen dataclass: setting fields requires object.__setattr__()
+        object.__setattr__(self, "category", self.category.strip())
+        object.__setattr__(self, "message", self.message.strip())
 
     @property
     def date(self) -> dt.date:
         """This record's date. Raises if start date != end date."""
         return ts.single_shared_date(self.start, self.end)
-
-    @property
-    def category(self) -> str:
-        return self._category
-
-    @property
-    def message(self) -> str:
-        return self._message
-
-    @message.setter
-    def message(self, new: str) -> None:
-        self._message = new
 
     def get_minutes(self) -> float:
         """Return the total minutes in this record."""
@@ -88,8 +68,7 @@ class Record:
         """Check if the given `Record` touches this."""
         return self.start == other.end or self.end == other.start
 
-    def merge(self, other):
-        # type: (Record) -> Record
+    def merge(self, other: "Record") -> "Record":
         """
         Try to merge two records. Can only merge touching records that
         are otherwise identical.
@@ -106,16 +85,13 @@ class Record:
         if not (self.category == other.category and self.message == other.message):
             raise Record.UnmergeableError("Category or message differ.")
 
-        return Record(
-            start=min((self.start, other.start)),
-            end=max((self.end, other.end)),
-            category=self.category,
-            message=self.message,
+        return dataclasses.replace(
+            self, start=min(self.start, other.start), end=max(self.end, other.end)
         )
 
     def shifted(self, by: dt.timedelta) -> "Record":
         """Return a copy of this record with start and end shifted `by`."""
-        return Record(self.start + by, self.end + by, self.category, self.message)
+        return dataclasses.replace(self, start=self.start + by, end=self.end + by)
 
     def to_protocol_row(self) -> list[str]:
         """Create a row for a protocol file from this record."""
@@ -142,26 +118,8 @@ class Record:
             self.message,
         )
 
-    def __repr__(self) -> str:
-        """String representation (simple)"""
-        return (
-            f"Record(start={self.start!r}, end={self.end!r}, "
-            f"category={self.category!r}, message={self.message!r})"
-        )
-
-    def __eq__(self, other) -> bool:
-        if other is None or not isinstance(other, Record):
-            return False
-        return (
-            self.start == other.start
-            and self.end == other.end
-            and self.category == other.category
-            and self.message == other.message
-        )
-
     @staticmethod
-    def from_protocol_row(row):
-        # type: (list[str]) -> Record
+    def from_protocol_row(row: list[str]) -> "Record":
         """
         Parse one row of a protocol file in the form of
         ["start", "end", "category", "message"].
@@ -186,23 +144,17 @@ class Record:
         )
 
     @staticmethod
-    def from_other(record: "Record"):
-        """Deep copy another record."""
-        return Record(
-            start=record.start,
-            end=record.end,
-            category=record.category,
-            message=record.message,
-        )
-
-    @staticmethod
     def one_minute_record(start: dt.datetime):
         """Create a `Record` with the given `start` and a length of one minute."""
         return Record(start, start + dt.timedelta(minutes=1))
 
     @staticmethod
-    def split_by_date(start, end, category=None, message=None):
-        # type: (dt.datetime, dt.datetime, str | None, str | None) -> list[Record]
+    def split_by_date(
+        start: dt.datetime,
+        end: dt.datetime,
+        category: str = "",
+        message: str = "",
+    ) -> list["Record"]:
         """Create valid Record instances even if the given `start` and `end` lie on
         different dates by splitting the timeframe up by date."""
         if ts.date_equals(start, end):
@@ -213,7 +165,7 @@ class Record:
 
         records: list[Record] = []
         while start.date() < end.date():
-            split = (start + dt.timedelta(days=1)).replace(hour=0, minute=0)
+            split = dt.datetime.combine(start.date() + dt.timedelta(days=1), dt.time())
             records.append(Record(start, split, category, message))
             start = split
         records.append(Record(start, end, category, message))
@@ -233,8 +185,11 @@ class Record:
 class Records:
     """Container for a list of records. Ensures entries are sorted and overlap-free."""
 
-    def __init__(self):
+    def __init__(self, entries: Iterable[Record] = ()):
+        """Create the container, validating any given entries via `append()`."""
         self._entries: list[Record] = []
+        for entry in entries:
+            self.append(entry)
 
     def __iter__(self):
         return self._entries.__iter__()
@@ -251,16 +206,16 @@ class Records:
 
         Ensures the new entry is between its neighbors and does not overlap them.
         """
-        if key < 0:
-            key = len(self._entries) + key
+        # Normalize negative keys; raises IndexError for invalid keys
+        key = range(len(self._entries))[key]
 
-        if (left_i := key - 1) >= 0:
-            Records._ensure_valid_pair(self._entries[left_i], value)
+        if key > 0:
+            Records._ensure_valid_pair(self._entries[key - 1], value)
 
-        if (right_i := key + 1) < len(self._entries):
-            Records._ensure_valid_pair(value, self._entries[right_i])
+        if key < len(self._entries) - 1:
+            Records._ensure_valid_pair(value, self._entries[key + 1])
 
-        return self._entries.__setitem__(key, value)
+        self._entries[key] = value
 
     def append(self, value: Record):
         """
@@ -271,11 +226,11 @@ class Records:
         if len(self._entries) > 0:
             Records._ensure_valid_pair(self._entries[-1], value)
 
-        return self._entries.append(value)
+        self._entries.append(value)
 
     def to_list(self) -> list[Record]:
-        """Return the list of entries."""
-        return self._entries
+        """Return a copy of the list of entries."""
+        return list(self._entries)
 
     @staticmethod
     def _ensure_valid_pair(left: Record, right: Record):
@@ -324,28 +279,6 @@ class ProtocolMeta(ABC):
         """Replace an entry in this object."""
         raise NotImplementedError()
 
-    @staticmethod
-    def relative_path(
-        year: int | None = None,
-        month: int | None = None,
-        day: int | None = None,
-    ) -> str:
-        """
-        Return any protocol path, up to an individual file.
-
-        Path is relative to the protocol directory.
-        """
-
-        util.verify_date_arguments(year, month, day)
-
-        year_dir: str = str(year) if year is not None else ""
-        month_dir: str = f"{month:0>2}" if month is not None else ""
-        day_file: str = (
-            f"{day:0>2}.{PROTOCOL_FILE_EXTENSION}" if day is not None else ""
-        )
-
-        return os.path.join(year_dir, month_dir, day_file)
-
 
 class ProtocolDay(ProtocolMeta):
     """Container for a protocol day. Ensures validity on creation."""
@@ -354,7 +287,9 @@ class ProtocolDay(ProtocolMeta):
         """Ctor."""
         self._date = date
         self._path = root_directory.joinpath(
-            self.relative_path(year=date.year, month=date.month, day=date.day)
+            str(date.year),
+            f"{date.month:0>2}",
+            f"{date.day:0>2}.{PROTOCOL_FILE_EXTENSION}",
         )
 
     @property
@@ -450,18 +385,8 @@ class ProtocolDay(ProtocolMeta):
                 # entry:          zzzzzzzzzzzz
                 # entry_left:     zzz
                 # entry_right:           zzzzz
-                entry_left: Record = Record(
-                    start=entry.start,
-                    end=space_for.start,
-                    category=entry.category,
-                    message=entry.message,
-                )
-                entry_right: Record = Record(
-                    start=space_for.end,
-                    end=entry.end,
-                    category=entry.category,
-                    message=entry.message,
-                )
+                entry_left: Record = dataclasses.replace(entry, end=space_for.start)
+                entry_right: Record = dataclasses.replace(entry, start=space_for.end)
                 processed_entries.extend([entry_left, entry_right])
                 print(
                     f"Existing record split up: {entry_str}\n"
@@ -485,11 +410,8 @@ class ProtocolDay(ProtocolMeta):
                 assert entry.end > space_for.end and entry.start >= space_for.start
                 modified_start = space_for.end
 
-            modified_entry: Record = Record(
-                start=modified_start,
-                end=modified_end,
-                category=entry.category,
-                message=entry.message,
+            modified_entry: Record = dataclasses.replace(
+                entry, start=modified_start, end=modified_end
             )
             processed_entries.append(modified_entry)
             # Message for both overlap types
@@ -522,7 +444,7 @@ class ProtocolDay(ProtocolMeta):
         """Write the given records to the file. Overwrites contents."""
 
         # Ensure a protocol directory exists only when actually writing to it
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
 
         # "If csvfile is a file object, it should be opened with newline=''."
         # See: https://docs.python.org/3/library/csv.html
@@ -539,12 +461,10 @@ class ShadowProtocolDay(ProtocolDay):
     def __init__(self, date: dt.date):
         root: pathlib.Path = pathlib.Path(tempfile.mkdtemp())
         super().__init__(date=date, root_directory=root)
-        atexit.register(lambda: shutil.rmtree(root))
-        atexit.register(self.path.unlink)
+        atexit.register(shutil.rmtree, root)
 
     @staticmethod
-    def copy(other):
-        # type: (ProtocolDay) -> ShadowProtocolDay
+    def copy(other: ProtocolDay) -> "ShadowProtocolDay":
         """Copy `other`s entries to shadow it."""
         shadow = ShadowProtocolDay(other.date)
         for entry in other.entries:
@@ -557,30 +477,6 @@ class ShadowProtocolDay(ProtocolDay):
             other.remove(record=others_entry)
         for my_entry in self.entries:
             other.add(record=my_entry)
-
-
-class ProtocolRange(ProtocolMeta):
-    """
-    Container for an arbitrary time range in the protocol.
-
-    Advantage over individually storing ProtocolDays: Lazy-loading.
-    """
-
-    def __init__(self, first: dt.date, last: dt.date, root_directory: pathlib.Path):
-        self.range: list[dt.date] = util.get_period(first, last)
-        self.root_directory: pathlib.Path = root_directory
-
-    @property
-    def entries(self) -> Iterable[Record]:
-        """The entries in the range."""
-        for day in self.days:
-            yield from day.entries
-
-    @property
-    def days(self) -> Iterable[ProtocolDay]:
-        """The `ProtocolDay`s in the range."""
-        for date in self.range:
-            yield ProtocolDay(date=date, root_directory=self.root_directory)
 
 
 class Protocol(ProtocolMeta):
@@ -727,32 +623,28 @@ def sort_and_merge(entries: list[Record], output: bool = True) -> list[Record]:
 
     # Intentionally create a copy
     entries = sorted(entries, key=lambda entry: entry.start)
-    result: Records = Records()
-
     # Merging requires a base entry
-    result.append(entries[0])
-    last_insert: int = 0
+    result: Records = Records([entries[0]])
     # Iterate the rest
-    for i in range(1, len(entries)):
-        next_record: Record = entries[i]
-        last_record: Record = result[last_insert]
+    for next_record in entries[1:]:
+        last_record: Record = result[-1]
 
         try:
             merged_record: Record = last_record.merge(next_record)
-            # Mergeable: Merge and store
-            if output:
-                print(
-                    "Info: Detected mergeable entries in protocol. Merging...\n"
-                    f"    {last_record.strf(TIME_FORMAT)}\n"
-                    f"  + {next_record.strf(TIME_FORMAT)}\n"
-                    f"  = {merged_record.strf(TIME_FORMAT)}",
-                    file=sys.stderr,
-                )
-            result[last_insert] = merged_record
         except Record.UnmergeableError:
             # Not mergeable: Store
             result.append(next_record)
-            last_insert += 1
             continue
+
+        # Mergeable: Merge and store
+        if output:
+            print(
+                "Info: Detected mergeable entries in protocol. Merging...\n"
+                f"    {last_record.strf(TIME_FORMAT)}\n"
+                f"  + {next_record.strf(TIME_FORMAT)}\n"
+                f"  = {merged_record.strf(TIME_FORMAT)}",
+                file=sys.stderr,
+            )
+        result[-1] = merged_record
 
     return result.to_list()

@@ -2,6 +2,7 @@
 
 import argparse
 import datetime as dt
+import shlex
 import sys
 import textwrap
 
@@ -60,10 +61,9 @@ class Mode:
         Add this mode to the subparsers action as a new mode parser and
         return the created parser object.
         """
-        aliases = self.names[1:] if len(self.names) > 1 else []
         return subparsers.add_parser(
             self.names[0],
-            aliases=aliases,
+            aliases=self.names[1:],
             help=self.help,
             description=self.description,
             parents=self.parents,
@@ -167,21 +167,19 @@ class Arguments:
     def substitute_macros(macros_mapping: dict[str, str]) -> None:
         """Replace any detected macros in `sys.argv` with the value(s) provided in
         the given mapping."""
+        mode_names: set[str] = {name for mode in MODES.values() for name in mode.names}
         for macro, replacement in macros_mapping.items():
             if macro not in sys.argv:
                 continue
 
             macro_index = sys.argv.index(macro)
-            if any(
-                # Check if there is a valid mode argument before the macro
-                mode in sys.argv and sys.argv.index(mode) < macro_index
-                for mode in MODES
-            ):
+            # Check if there is a valid mode argument (or alias) before the macro
+            if any(arg in mode_names for arg in sys.argv[:macro_index]):
                 # Do not raise. A macro name may overlap an argument name or value,
                 # in which case the macro is "found" when that value is passed.
                 continue
 
-            sys.argv[macro_index : macro_index + 1] = replacement.split(" ")
+            sys.argv[macro_index : macro_index + 1] = shlex.split(replacement)
 
     @staticmethod
     def create_argparser(program) -> argparse.ArgumentParser:
@@ -227,13 +225,18 @@ class Arguments:
             "-c",
             "--category",
             metavar="C",
+            default="",
             help=(
                 "Categorize the entry. Anything is allowed, but this will be used for "
                 "summarization."
             ),
         )
         category_message_parent.add_argument(
-            "-m", "--message", metavar="M", help="Free-text description of the entry."
+            "-m",
+            "--message",
+            metavar="M",
+            default="",
+            help="Free-text description of the entry.",
         )
 
         MODES[STOP_NAME].parents.append(category_message_parent)
@@ -290,7 +293,7 @@ class Arguments:
             "--month",
             metavar="m[/Y]",
             nargs="?",
-            const=-1,
+            const="current",
             help=(
                 "The current month (no argument) or the requested month "
                 "(e.g. 5, 07, 10/12, or 9/2024)."
@@ -519,7 +522,7 @@ class Arguments:
             help=(
                 "Merge adjacent entries of the same category when exporting. "
                 '"squash": Merge all adjacent entries of the same category. '
-                '"reduce": Only merge empty or very short (< 15 min) entries.'
+                '"reduce": Only merge entries with empty or duplicate messages.'
             ),
         )
         tng_export_mode.add_argument(

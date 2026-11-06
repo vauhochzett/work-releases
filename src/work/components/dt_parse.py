@@ -3,9 +3,8 @@
 import datetime as dt
 import re
 from enum import Enum
-from typing import Literal
+from itertools import permutations
 
-from work.components import util
 from work.components.dao.rc import RC
 from work.components.timestamps import Timestamp
 
@@ -127,44 +126,33 @@ def resolve_day_argument(argument: str) -> dt.date:
         # Not parseable as date, so it must be a day name.
         pass
 
-    yesterday: dt.date = dt.date.today() - dt.timedelta(days=1)
-    last_seven_days: list[dt.date] = util.get_period(
-        period_start=yesterday - dt.timedelta(days=6), period_end=yesterday
-    )
+    today: dt.date = dt.date.today()
+    past_week: list[dt.date] = [today - dt.timedelta(days=i) for i in range(1, 8)]
     # Double-check that we have selected a full week
-    assert sorted([d.weekday() for d in last_seven_days]) == list(range(7))
+    assert sorted(day.weekday() for day in past_week) == list(range(7))
 
-    today_yesterday: list[tuple[str, dt.date]] = [
-        ("today", dt.date.today()),
-        ("yesterday", dt.date.today() - dt.timedelta(days=1)),
+    day_list: list[tuple[str, dt.date]] = [
+        ("today", today),
+        ("yesterday", past_week[0]),
+        *((day.strftime("%A"), day) for day in past_week),
     ]
 
-    day_list: list[tuple[str, dt.date]] = today_yesterday + [
-        (day.strftime("%A").casefold(), day) for day in last_seven_days
+    # No name may be a prefix of another so that we can use prefix matching.
+    day_names: list[str] = [day_name.casefold() for day_name, _ in day_list]
+    assert not any(b.startswith(a) for a, b in permutations(day_names, 2))
+
+    matches: list[tuple[str, dt.date]] = [
+        (day_name, day)
+        for day_name, day in day_list
+        if day_name.casefold().startswith(argument.casefold())
     ]
 
-    match: tuple[str, dt.date] | None = None
-    argument = argument.casefold()
-    for day_name, day in day_list:
-        # Full match – names are unique
-        if argument == day_name:
-            return day
-
-        # No match
-        if not day_name.startswith(argument):
-            continue
-
-        # Partial match: only accept if unambiguous
-        if match is not None:
-            raise ValueError(
-                f'Argument "{argument}" is ambiguous, as it matches at least two '
-                f'options: "{match[0]}" and "{day_name}"'
-            )
-        match = (day_name, day)
-
-    if match is None:
+    if not matches:
         raise ValueError(f'Argument "{argument}" does not match any day of the week')
-    return match[1]
+    if len(matches) > 1:
+        options: str = ", ".join(f'"{day_name}"' for day_name, _ in matches)
+        raise ValueError(f'Argument "{argument}" is ambiguous; it matches: {options}')
+    return matches[0][1]
 
 
 def parse_date_str(argument: str) -> dt.date:
@@ -202,27 +190,27 @@ def parse_date_str(argument: str) -> dt.date:
     return dt.date(year=year, month=month, day=day)
 
 
-def resolve_month_argument(argument: str | Literal[-1]) -> dt.date:
+def resolve_month_argument(argument: str) -> dt.date:
     """
     Parse the input to the month argument. The day of the returned date is arbitrary.
 
     Possible inputs:
-    - `None` -> returns the current month
+    - "current" -> returns the current month
     - 1, 05         (%m)
     - 12/24, 9/2019 (%m/%y)
     """
 
     today: dt.date = dt.date.today()
 
-    if argument == -1:
+    if argument == "current":
         return today
 
     arg_pattern: str = r"(?P<month>\d{1,2})(/(?P<year>\d{2}(?:\d{2})?))?"
     if (match := re.fullmatch(arg_pattern, argument)) is None:
         raise ValueError(f'The month string "{argument}" can\'t be parsed; see --help.')
 
-    year: str = match.groupdict(default=f"{today.year}")["year"]
+    year: str = match["year"] or str(today.year)
     if len(year) == 2:
         year = f"20{year}"
 
-    return dt.datetime.strptime(f"{match.group('month'):0>2}/{year}", "%m/%Y").date()
+    return dt.date(year=int(year), month=int(match["month"]), day=1)
